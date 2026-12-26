@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.audit import record_audit
+from app.models.booking import Booking, BookingStatus
 from app.models.instructor import (
     AttendanceStatus,
     EmploymentStatus,
@@ -21,12 +22,14 @@ from app.models.instructor import (
 )
 from app.models.student import Student
 from app.models.user import User, UserRole
+from app.models.vehicle import Vehicle, VehicleInstructorAssignment
 from app.schemas.instructor import (
     AssignStudentRequest,
     AssignmentOut,
     AttendanceMarkRequest,
     AvailabilitySlotIn,
     InstructorCreate,
+    InstructorOut,
     InstructorSelfUpdate,
     InstructorUpdate,
     LeaveCreate,
@@ -37,6 +40,8 @@ from app.schemas.instructor import (
     SalaryOut,
     SalaryPayRequest,
 )
+from app.schemas.vehicle import VehicleAssignInstructorRequest
+from app.services.vehicle_service import assign_instructor_to_vehicle
 
 
 def _generate_instructor_code(db: Session) -> str:
@@ -118,9 +123,37 @@ def _serialize_salary(s: InstructorSalaryRecord) -> SalaryOut:
     )
 
 
+def _serialize_instructor(db: Session, inst: Instructor) -> InstructorOut:
+    active_va = db.scalar(
+        select(VehicleInstructorAssignment)
+        .options(selectinload(VehicleInstructorAssignment.vehicle))
+        .where(
+            VehicleInstructorAssignment.instructor_id == inst.id,
+            VehicleInstructorAssignment.is_active.is_(True),
+        )
+        .order_by(VehicleInstructorAssignment.assigned_from.desc())
+    )
+    out = InstructorOut.model_validate(inst)
+    if active_va is not None and active_va.vehicle is not None:
+        out.assigned_vehicle_id = active_va.vehicle_id
+        out.assigned_vehicle_label = (
+            f"{active_va.vehicle.registration_number} — {active_va.vehicle.brand} {active_va.vehicle.model}"
+        )
+    return out
+
+
+def _validate_licence_not_expired(licence_expiry: date) -> None:
+    if licence_expiry < datetime.now(timezone.utc).date():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Instructor driving licence expiry date cannot be in the past.",
+        )
+
+
 def create_instructor(
     db: Session, payload: InstructorCreate, actor: User, request: Request | None = None
-) -> Instructor:
+) -> InstructorOut:
+    _validate_licence_not_expired(payload.licence_expiry)
     email_norm = payload.email.lower()
     phone_norm = payload.phone.strip()
     licence_norm = payload.licence_number.strip().upper()
@@ -176,9 +209,22 @@ def create_instructor(
         request=request,
         details={"instructor_code": instructor.instructor_code},
     )
-    db.commit()
+    if payload.assigned_vehicle_id:
+        try:
+            assign_instructor_to_vehicle(
+                db,
+                payload.assigned_vehicle_id,
+                VehicleAssignInstructorRequest(instructor_id=instructor.id, notes="Assigned during registration"),
+                actor=actor,
+                request=request,
+            )
+        except HTTPException:
+            db.rollback()
+            raise
+    else:
+        db.commit()
     db.refresh(instructor)
-    return instructor
+    return _serialize_instructor(db, instructor)
 
 
 def list_instructors(
@@ -188,7 +234,7 @@ def list_instructors(
     status_filter: EmploymentStatus | None = None,
     page: int = 1,
     page_size: int = 20,
-) -> tuple[list[Instructor], int]:
+) -> tuple[list[InstructorOut], int]:
     stmt = select(Instructor)
     count_stmt = select(func.count(Instructor.id))
 
@@ -213,14 +259,18 @@ def list_instructors(
             stmt.order_by(Instructor.id.desc()).offset((page - 1) * page_size).limit(page_size)
         ).all()
     )
-    return items, total
+    return [_serialize_instructor(db, item) for item in items], total
 
 
-def get_instructor(db: Session, instructor_id: int, actor: User) -> Instructor:
+def get_instructor(
+    db: Session, instructor_id: int, actor: User, *, include_vehicle: bool = False
+) -> Instructor | InstructorOut:
     instructor = db.get(Instructor, instructor_id)
     if instructor is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instructor not found.")
     _assert_instructor_access(instructor, actor)
+    if include_vehicle:
+        return _serialize_instructor(db, instructor)
     return instructor
 
 
@@ -230,12 +280,18 @@ def update_instructor_admin(
     payload: InstructorUpdate,
     actor: User,
     request: Request | None = None,
-) -> Instructor:
+) -> InstructorOut:
     instructor = db.get(Instructor, instructor_id)
     if instructor is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instructor not found.")
 
     updates = payload.model_dump(exclude_unset=True)
+    has_vehicle_update = "assigned_vehicle_id" in updates
+    new_vehicle_id = updates.pop("assigned_vehicle_id", None)
+
+    if "licence_expiry" in updates and updates["licence_expiry"] is not None:
+        _validate_licence_not_expired(updates["licence_expiry"])
+
     if "email" in updates and updates["email"]:
         email_norm = updates["email"].lower()
         dup = db.scalar(
@@ -273,6 +329,35 @@ def update_instructor_admin(
     for field, val in updates.items():
         setattr(instructor, field, val.strip() if isinstance(val, str) else val)
 
+    if has_vehicle_update:
+        active_vas = list(
+            db.scalars(
+                select(VehicleInstructorAssignment).where(
+                    VehicleInstructorAssignment.instructor_id == instructor.id,
+                    VehicleInstructorAssignment.is_active.is_(True),
+                )
+            ).all()
+        )
+        already_same = new_vehicle_id and any(va.vehicle_id == new_vehicle_id for va in active_vas)
+        if not already_same:
+            now = datetime.now(timezone.utc)
+            for va in active_vas:
+                va.is_active = False
+                va.assigned_until = now
+            db.flush()
+            if new_vehicle_id:
+                try:
+                    assign_instructor_to_vehicle(
+                        db,
+                        new_vehicle_id,
+                        VehicleAssignInstructorRequest(instructor_id=instructor.id, notes="Updated from Instructor Management"),
+                        actor=actor,
+                        request=request,
+                    )
+                except HTTPException:
+                    db.rollback()
+                    raise
+
     record_audit(
         db,
         action="instructor.updated",
@@ -284,7 +369,7 @@ def update_instructor_admin(
     )
     db.commit()
     db.refresh(instructor)
-    return instructor
+    return _serialize_instructor(db, instructor)
 
 
 def update_instructor_self(
@@ -611,12 +696,60 @@ def get_monthly_attendance(
             .order_by(InstructorAttendance.attendance_date.desc())
         ).all()
     )
+    start_dt = datetime(year, mon, 1, tzinfo=timezone.utc)
+    end_dt = datetime(year + 1, 1, 1, tzinfo=timezone.utc) if mon == 12 else datetime(year, mon + 1, 1, tzinfo=timezone.utc)
+
+    total_lessons = (
+        db.scalar(
+            select(func.count(Booking.id)).where(
+                Booking.instructor_id == instructor_id,
+                Booking.status == BookingStatus.COMPLETED,
+            )
+        )
+        or 0
+    )
+    total_mins = (
+        db.scalar(
+            select(func.coalesce(func.sum(Booking.duration_minutes), 0)).where(
+                Booking.instructor_id == instructor_id,
+                Booking.status == BookingStatus.COMPLETED,
+            )
+        )
+        or 0
+    )
+    monthly_lessons = (
+        db.scalar(
+            select(func.count(Booking.id)).where(
+                Booking.instructor_id == instructor_id,
+                Booking.status == BookingStatus.COMPLETED,
+                Booking.start_time >= start_dt,
+                Booking.start_time < end_dt,
+            )
+        )
+        or 0
+    )
+    monthly_mins = (
+        db.scalar(
+            select(func.coalesce(func.sum(Booking.duration_minutes), 0)).where(
+                Booking.instructor_id == instructor_id,
+                Booking.status == BookingStatus.COMPLETED,
+                Booking.start_time >= start_dt,
+                Booking.start_time < end_dt,
+            )
+        )
+        or 0
+    )
+
     return MonthlyAttendanceSummaryOut(
         month=month,
         present_days=sum(1 for r in rows if r.status == AttendanceStatus.PRESENT),
         half_days=sum(1 for r in rows if r.status == AttendanceStatus.HALF_DAY),
         absent_days=sum(1 for r in rows if r.status == AttendanceStatus.ABSENT),
         leave_days=sum(1 for r in rows if r.status == AttendanceStatus.ON_LEAVE),
+        total_completed_lessons=int(total_lessons),
+        total_teaching_hours=round(float(total_mins) / 60.0, 2),
+        monthly_completed_lessons=int(monthly_lessons),
+        monthly_teaching_hours=round(float(monthly_mins) / 60.0, 2),
         records=rows,
     )
 

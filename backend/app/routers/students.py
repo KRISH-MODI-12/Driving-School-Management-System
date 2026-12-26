@@ -22,6 +22,7 @@ from app.schemas.student import (
     StudentCreate,
     StudentOut,
     StudentProfileOut,
+    StudentSelfUpdate,
     StudentUpdate,
 )
 from app.services.student_service import (
@@ -45,14 +46,23 @@ router = APIRouter(prefix="/students", tags=["Students"])
 def get_students(
     search: str | None = Query(default=None, max_length=100),
     status_filter: StudentStatus | None = Query(default=None, alias="status"),
+    course_id: int | None = Query(default=None, ge=1),
+    instructor_id: int | None = Query(default=None, ge=1),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     actor: User = Depends(require_roles(UserRole.ADMIN, UserRole.INSTRUCTOR)),
     db: Session = Depends(get_db),
 ) -> PaginatedStudentsOut:
-    """List students with search, status filtering, and pagination."""
+    """List students with search, course/instructor/status filtering, and pagination."""
     items, total = list_students(
-        db, actor=actor, search=search, status_filter=status_filter, page=page, page_size=page_size
+        db,
+        actor=actor,
+        search=search,
+        status_filter=status_filter,
+        course_id=course_id,
+        instructor_id=instructor_id,
+        page=page,
+        page_size=page_size,
     )
     return PaginatedStudentsOut(items=items, total=total, page=page, page_size=page_size)
 
@@ -81,6 +91,86 @@ def get_my_student_profile(
             detail="No student profile is linked to this account yet.",
         )
     return get_student_profile(db, student.id, actor=current_user)
+
+
+@router.patch("/me", response_model=StudentOut)
+def update_my_student_profile(
+    payload: StudentSelfUpdate,
+    request: Request,
+    current_user: User = Depends(require_roles(UserRole.STUDENT, UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> Student:
+    """Allow a student to update only permitted personal/emergency contact fields."""
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student profile is linked to this account yet.",
+        )
+    update_payload = StudentUpdate(**payload.model_dump(exclude_unset=True))
+    return update_student(db, student.id, update_payload, actor=current_user, request=request)
+
+
+@router.get("/documents/queue")
+def list_document_queue(
+    status_filter: str | None = Query(default=None, alias="status"),
+    actor: User = Depends(require_roles(UserRole.ADMIN, UserRole.INSTRUCTOR)),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """List student documents for verification (Admin: all; Instructor: assigned students only)."""
+    from sqlalchemy.orm import selectinload
+    from app.models.student import DocumentStatus
+    from app.services.student_service import _instructor_assigned_student_ids
+
+    stmt = (
+        select(StudentDocument)
+        .options(selectinload(StudentDocument.student))
+        .order_by(StudentDocument.id.desc())
+    )
+    if actor.role == UserRole.INSTRUCTOR:
+        assigned_ids = _instructor_assigned_student_ids(db, actor)
+        if not assigned_ids:
+            return []
+        stmt = stmt.where(StudentDocument.student_id.in_(assigned_ids))
+    if status_filter in ("pending", "verified", "rejected"):
+        stmt = stmt.where(StudentDocument.status == DocumentStatus(status_filter))
+
+    docs = list(db.scalars(stmt.limit(100)).all())
+    return [
+        {
+            "id": d.id,
+            "student_id": d.student_id,
+            "student_code": d.student.student_code if d.student else "",
+            "student_name": d.student.full_name if d.student else "",
+            "doc_type": d.doc_type,
+            "original_filename": d.original_filename,
+            "content_type": d.content_type,
+            "file_size_bytes": d.file_size_bytes,
+            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+            "status": d.status.value,
+            "rejection_reason": d.rejection_reason,
+            "created_at": d.created_at.isoformat(),
+        }
+        for d in docs
+    ]
+
+
+@router.get("/me/documents", response_model=list[DocumentOut])
+def list_my_documents(
+    current_user: User = Depends(require_roles(UserRole.STUDENT, UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> list[StudentDocument]:
+    """Return the logged-in student's uploaded documents."""
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        return []
+    return list(
+        db.scalars(
+            select(StudentDocument)
+            .where(StudentDocument.student_id == student.id)
+            .order_by(StudentDocument.id.desc())
+        ).all()
+    )
 
 
 @router.get("/verify-qr/{qr_token}", response_model=QRVerifyOut)

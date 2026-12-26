@@ -1,5 +1,7 @@
 """Sequential, memory-safe video analysis pipeline with sampled frame processing."""
 
+from __future__ import annotations
+
 import gc
 import time
 from collections import Counter
@@ -7,8 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-import cv2
-import numpy as np
+try:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover - optional CV profile
+    cv2 = None  # type: ignore
+    np = None  # type: ignore
 
 from app.cv.detectors import (
     BasicDrivingEventAnalyzer,

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, ArrowRight, Car, Plus, Search, Wrench } from "lucide-react";
+import { apiFetchRaw, apiRequest } from "../api/client";
 import { vehiclesApi } from "../api/vehicles";
+import { useAuth } from "../auth/AuthContext";
 import { StatCard } from "../components/StatCard";
 import type { VehicleCategory } from "../types/instructor";
 import type {
@@ -13,8 +15,32 @@ import type {
 } from "../types/vehicle";
 
 export function VehiclesPanel() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [fleet, setFleet] = useState<FleetDashboard | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [incidents, setIncidents] = useState<
+    {
+      id: number;
+      vehicle_id: number;
+      vehicle_reg: string;
+      vehicle_name: string;
+      incident_date: string;
+      severity: string;
+      status: string;
+      description: string;
+      repair_cost_inr: number;
+      has_photo: boolean;
+    }[]
+  >([]);
+  const [incForm, setIncForm] = useState({
+    vehicle_id: "",
+    incident_date: new Date().toISOString().slice(0, 10),
+    severity: "medium",
+    description: "",
+  });
+  const [incPhoto, setIncPhoto] = useState<File | null>(null);
+  const [incBusy, setIncBusy] = useState(false);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<VehicleStatus | "">("");
@@ -38,8 +64,7 @@ export function VehiclesPanel() {
   async function loadAll() {
     setError(null);
     try {
-      const [dash, listRes] = await Promise.all([
-        vehiclesApi.fleetDashboard(),
+      const [listRes, incRes] = await Promise.all([
         vehiclesApi.list({
           search: search || undefined,
           status: statusFilter,
@@ -47,12 +72,60 @@ export function VehiclesPanel() {
           page: 1,
           page_size: 50,
         }),
+        apiRequest<typeof incidents>("/vehicles/incidents"),
       ]);
-      setFleet(dash);
       setVehicles(listRes.items);
       setTotal(listRes.total);
+      setIncidents(incRes);
+      if (isAdmin) {
+        try {
+          setFleet(await vehiclesApi.fleetDashboard());
+        } catch {
+          // ignore
+        }
+      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Failed to load fleet data.");
+    }
+  }
+
+  async function handleReportIncident(e: React.FormEvent) {
+    e.preventDefault();
+    if (!incForm.vehicle_id) return;
+    setIncBusy(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.append("incident_date", incForm.incident_date);
+      fd.append("severity", incForm.severity);
+      fd.append("description", incForm.description);
+      fd.append("mark_unavailable", "true");
+      if (incPhoto) fd.append("photo", incPhoto);
+      await apiFetchRaw(`/vehicles/${incForm.vehicle_id}/incidents`, {
+        method: "POST",
+        body: fd,
+      });
+      setIncForm({ ...incForm, description: "" });
+      setIncPhoto(null);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to report breakdown.");
+    } finally {
+      setIncBusy(false);
+    }
+  }
+
+  async function handleIncidentStatus(id: number, status: string, repairCost = 0) {
+    setError(null);
+    try {
+      await apiRequest(`/vehicles/incidents/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, repair_cost_inr: repairCost }),
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update incident.");
     }
   }
 
@@ -349,6 +422,119 @@ export function VehiclesPanel() {
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Vehicle Breakdown & Incident Reporting */}
+      <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <h3 className="text-sm font-semibold">Vehicle Breakdown &amp; Incident Reporting</h3>
+        <form onSubmit={(e) => void handleReportIncident(e)} className="grid gap-3 text-xs sm:grid-cols-5">
+          <select
+            required
+            value={incForm.vehicle_id}
+            onChange={(e) => setIncForm({ ...incForm, vehicle_id: e.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+          >
+            <option value="">Select Vehicle *</option>
+            {vehicles.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.registration_number} ({v.brand} {v.model})
+              </option>
+            ))}
+          </select>
+          <input
+            type="date"
+            required
+            value={incForm.incident_date}
+            onChange={(e) => setIncForm({ ...incForm, incident_date: e.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+          />
+          <select
+            value={incForm.severity}
+            onChange={(e) => setIncForm({ ...incForm, severity: e.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+          >
+            <option value="low">Low Severity</option>
+            <option value="medium">Medium Severity</option>
+            <option value="high">High Severity</option>
+          </select>
+          <input
+            type="text"
+            required
+            minLength={5}
+            placeholder="Incident description *"
+            value={incForm.description}
+            onChange={(e) => setIncForm({ ...incForm, description: e.target.value })}
+            className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+          />
+          <div className="flex items-center gap-2">
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => setIncPhoto(e.target.files?.[0] ?? null)}
+              className="w-full text-[11px]"
+            />
+            <button
+              type="submit"
+              disabled={incBusy}
+              className="shrink-0 rounded-lg bg-red-600 px-3 py-2 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              Report
+            </button>
+          </div>
+        </form>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800">
+              <tr>
+                <th className="py-2">Vehicle</th>
+                <th className="py-2">Date</th>
+                <th className="py-2">Severity</th>
+                <th className="py-2">Description</th>
+                <th className="py-2">Status</th>
+                <th className="py-2">Repair Cost</th>
+                {isAdmin && <th className="py-2 text-right">Actions</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {incidents.length === 0 ? (
+                <tr><td colSpan={7} className="py-4 text-center text-slate-500">No breakdown or incident reports recorded.</td></tr>
+              ) : (
+                incidents.map((inc) => (
+                  <tr key={inc.id}>
+                    <td className="py-2 font-mono font-semibold">{inc.vehicle_reg}</td>
+                    <td className="py-2">{inc.incident_date}</td>
+                    <td className="py-2 capitalize">{inc.severity}</td>
+                    <td className="py-2">{inc.description}</td>
+                    <td className="py-2 capitalize font-medium">{inc.status.replace("_", " ")}</td>
+                    <td className="py-2">₹{inc.repair_cost_inr.toLocaleString("en-IN")}</td>
+                    {isAdmin && (
+                      <td className="py-2 text-right space-x-1.5">
+                        {inc.status === "reported" && (
+                          <button type="button" onClick={() => void handleIncidentStatus(inc.id, "under_inspection")} className="rounded border border-slate-300 px-2 py-0.5">
+                            Inspect
+                          </button>
+                        )}
+                        {inc.status !== "resolved" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cost = Number(window.prompt("Repair cost (INR):", "1500") || "0");
+                              void handleIncidentStatus(inc.id, "resolved", Number.isFinite(cost) ? cost : 0);
+                            }}
+                            className="rounded bg-emerald-600 px-2 py-0.5 text-white"
+                          >
+                            Resolve
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

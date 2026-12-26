@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { FileText, Plus, Printer, Receipt, RotateCcw, Wallet } from "lucide-react";
 import { financeApi } from "../api/finance";
 import { coursesApi, studentsApi } from "../api/students";
+import { GSTInvoiceModal } from "../components/GSTInvoiceModal";
 import { StatCard } from "../components/StatCard";
 import type {
   AdjustmentType,
@@ -28,6 +29,7 @@ export function FinancePanel() {
   const [paymentTarget, setPaymentTarget] = useState<Invoice | null>(null);
   const [adjustTarget, setAdjustTarget] = useState<Invoice | null>(null);
   const [printTarget, setPrintTarget] = useState<Invoice | null>(null);
+  const [gstInvoiceId, setGstInvoiceId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [invForm, setInvForm] = useState({
@@ -600,6 +602,13 @@ export function FinancePanel() {
                       >
                         Receipt
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setGstInvoiceId(inv.id)}
+                        className="rounded border border-brand-300 px-2 py-1 text-xs text-brand-700 dark:border-brand-800 dark:text-brand-300"
+                      >
+                        GST Invoice
+                      </button>
                       {Number(inv.balance_due) > 0 && inv.status !== "cancelled" && (
                         <button
                           type="button"
@@ -629,6 +638,9 @@ export function FinancePanel() {
           </tbody>
         </table>
       </div>
+      {gstInvoiceId !== null && (
+        <GSTInvoiceModal invoiceId={gstInvoiceId} onClose={() => setGstInvoiceId(null)} />
+      )}
     </div>
   );
 }

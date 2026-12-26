@@ -341,30 +341,28 @@ def test_booking_creation_conflicts_leave_maintenance_and_rollback(
 
 
 def test_cancellation_cutoff_reschedule_and_lesson_completion(
-    client: TestClient, seeded_users: dict
+    client: TestClient, seeded_users: dict, monkeypatch
 ) -> None:
+    import app.services.booking_service as booking_service_mod
+
+    # Pin booking_service "now" to Monday 10:00 IST (04:30 UTC) so near-term (+1h = 11:00 IST)
+    # is always inside 09:00-18:00 working hours regardless of when the test suite runs.
+    fixed_now = datetime(2026, 12, 28, 4, 30, tzinfo=timezone.utc)
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(booking_service_mod, "datetime", _FixedDateTime)
+
     admin_tok = _login(client, "admin.test@drivex.app", "AdminPass!123")
     instr_tok = _login(client, "instructor.test@drivex.app", "InstrPass!123")
     stud_tok = _login(client, "student.test@drivex.app", "StudentPass!123")
     fx = _setup_booking_fixtures(client, admin_tok)
 
-    # 1. Near-term booking (1 hour from now -> inside 3-hour cutoff)
-    # Ensure instructor works today regardless of day-of-week by opening all 7 days for inst1
-    client.put(
-        f"/api/v1/instructors/{fx['inst1']['id']}/availability",
-        json=[
-            {
-                "day_of_week": d,
-                "is_working_day": True,
-                "start_time": "00:00:00",
-                "end_time": "23:59:00",
-            }
-            for d in range(7)
-        ],
-        headers={"Authorization": f"Bearer {admin_tok}"},
-    )
-
-    near_start = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    # 1. Near-term booking (1 hour from pinned now -> inside 3-hour cutoff & 09:00-18:00 IST)
+    near_start = (fixed_now + timedelta(hours=1)).isoformat()
     near_bk = client.post(
         "/api/v1/bookings",
         json={

@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Plus, Search, UserCheck, UserPlus, Users } from "lucide-react";
+import { instructorsApi } from "../api/instructors";
 import { coursesApi, enquiriesApi, studentsApi } from "../api/students";
 import { useAuth } from "../auth/AuthContext";
+import type { Instructor } from "../types/instructor";
 import type {
   Course,
   Enquiry,
@@ -15,14 +17,32 @@ export function StudentsPanel() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
-  const [subTab, setSubTab] = useState<"students" | "enquiries">("students");
+  const [subTab, setSubTab] = useState<"students" | "enquiries" | "documents">("students");
+  const [docQueue, setDocQueue] = useState<
+    {
+      id: number;
+      student_id: number;
+      student_code: string;
+      student_name: string;
+      doc_type: string;
+      original_filename: string;
+      expiry_date: string | null;
+      status: "pending" | "verified" | "rejected";
+      rejection_reason: string | null;
+      created_at: string;
+    }[]
+  >([]);
+  const [docFilter, setDocFilter] = useState<"pending" | "verified" | "rejected" | "">("");
   const [courses, setCourses] = useState<Course[]>([]);
+  const [instructors, setInstructors] = useState<Instructor[]>([]);
 
   // Students list state
   const [students, setStudents] = useState<Student[]>([]);
   const [studentTotal, setStudentTotal] = useState(0);
   const [studentSearch, setStudentSearch] = useState("");
   const [studentStatus, setStudentStatus] = useState<StudentStatus | "">("");
+  const [courseFilter, setCourseFilter] = useState<string>("");
+  const [instructorFilter, setInstructorFilter] = useState<string>("");
   const [studentPage, setStudentPage] = useState(1);
 
   // Enquiries list state
@@ -72,6 +92,10 @@ export function StudentsPanel() {
   async function loadCourses() {
     try {
       setCourses(await coursesApi.list());
+      if (isAdmin) {
+        const instRes = await instructorsApi.list({ page: 1, page_size: 50 });
+        setInstructors(instRes.items);
+      }
     } catch {
       // handled in main error state if needed
     }
@@ -84,6 +108,8 @@ export function StudentsPanel() {
       const res = await studentsApi.list({
         search: studentSearch || undefined,
         status: studentStatus,
+        course_id: courseFilter ? Number(courseFilter) : undefined,
+        instructor_id: instructorFilter ? Number(instructorFilter) : undefined,
         page: studentPage,
         page_size: 10,
       });
@@ -115,14 +141,27 @@ export function StudentsPanel() {
     }
   }
 
+  async function loadDocuments() {
+    setLoading(true);
+    setError(null);
+    try {
+      setDocQueue(await studentsApi.listDocumentQueue(docFilter));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load documents.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   useEffect(() => {
     void loadCourses();
   }, []);
 
   useEffect(() => {
     if (subTab === "students") void loadStudents();
-    else void loadEnquiries();
-  }, [subTab, studentSearch, studentStatus, studentPage, enquirySearch, enquiryStatus]);
+    else if (subTab === "enquiries") void loadEnquiries();
+    else void loadDocuments();
+  }, [subTab, studentSearch, studentStatus, courseFilter, instructorFilter, studentPage, enquirySearch, enquiryStatus, docFilter]);
 
   async function handleCreateStudent(e: React.FormEvent) {
     e.preventDefault();
@@ -242,6 +281,17 @@ export function StudentsPanel() {
           >
             <UserCheck className="h-4 w-4" />
             Enquiries ({enquiryTotal})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("documents")}
+            className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium ${
+              subTab === "documents"
+                ? "bg-brand-600 text-white"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            }`}
+          >
+            Document Verification
           </button>
         </div>
 
@@ -386,6 +436,38 @@ export function StudentsPanel() {
               />
             </div>
             <select
+              value={courseFilter}
+              onChange={(e) => {
+                setCourseFilter(e.target.value);
+                setStudentPage(1);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+            >
+              <option value="">All Courses</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {isAdmin && (
+              <select
+                value={instructorFilter}
+                onChange={(e) => {
+                  setInstructorFilter(e.target.value);
+                  setStudentPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="">All Instructors</option>
+                {instructors.map((ins) => (
+                  <option key={ins.id} value={ins.id}>
+                    {ins.full_name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
               value={studentStatus}
               onChange={(e) => {
                 setStudentStatus(e.target.value as StudentStatus | "");
@@ -404,9 +486,12 @@ export function StudentsPanel() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Student Code</th>
-                  <th className="px-4 py-3">Name</th>
-                  <th className="px-4 py-3">Phone</th>
+                  <th className="px-4 py-3">Student ID</th>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Course</th>
+                  <th className="px-4 py-3">Instructor</th>
+                  <th className="px-4 py-3">Progress &amp; Attendance</th>
+                  <th className="px-4 py-3">Payment &amp; Licence</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Profile</th>
                 </tr>
@@ -414,13 +499,13 @@ export function StudentsPanel() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {loading ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                       Loading students...
                     </td>
                   </tr>
                 ) : students.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                       No students found.
                     </td>
                   </tr>
@@ -428,13 +513,37 @@ export function StudentsPanel() {
                   students.map((st) => (
                     <tr key={st.id}>
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-brand-600 dark:text-brand-500">
-                        {st.student_code}
+                        <div>{st.student_code}</div>
+                        {st.is_demo && (
+                          <span className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                            DEMO
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium">{st.full_name}</div>
                         <div className="text-xs text-slate-500">{st.email}</div>
+                        <div className="text-xs text-slate-500">{st.phone}</div>
                       </td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{st.phone}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <div className="font-medium">{st.enrolled_course ?? "Not Enrolled"}</div>
+                        {st.enrolled_at && (
+                          <div className="text-slate-500">
+                            {new Date(st.enrolled_at).toLocaleDateString()}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs">{st.assigned_instructor ?? "Unassigned"}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <div className="font-semibold text-brand-600">
+                          {st.learning_progress_percent ?? 0}%
+                        </div>
+                        <div className="text-slate-500">Att: {st.attendance_rate ?? "0/0"}</div>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <div className="font-medium">{st.payment_status ?? "—"}</div>
+                        <div className="text-slate-500">{st.licence_status ?? "Not Started"}</div>
+                      </td>
                       <td className="px-4 py-3">
                         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium capitalize dark:bg-slate-800">
                           {st.status}
@@ -723,6 +832,87 @@ export function StudentsPanel() {
                           </Link>
                         ) : (
                           "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === "documents" && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            <select
+              value={docFilter}
+              onChange={(e) => setDocFilter(e.target.value as "pending" | "verified" | "rejected" | "")}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+            >
+              <option value="">All Documents</option>
+              <option value="pending">Pending</option>
+              <option value="verified">Approved</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Type</th>
+                  <th className="px-4 py-3">File</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Remarks</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {docQueue.length === 0 ? (
+                  <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-500">No documents found.</td></tr>
+                ) : (
+                  docQueue.map((d) => (
+                    <tr key={d.id}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium">{d.student_name}</div>
+                        <div className="font-mono text-slate-500">{d.student_code}</div>
+                      </td>
+                      <td className="px-4 py-2.5 capitalize">{d.doc_type.replace("_", " ")}</td>
+                      <td className="px-4 py-2.5">{d.original_filename}</td>
+                      <td className="px-4 py-2.5 capitalize font-semibold">{d.status === "verified" ? "Approved" : d.status}</td>
+                      <td className="px-4 py-2.5 text-slate-500">{d.rejection_reason ?? "—"}</td>
+                      <td className="px-4 py-2.5 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => void studentsApi.downloadDocument(d.student_id, d.id, d.original_filename)}
+                          className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50 dark:border-slate-700"
+                        >
+                          Download
+                        </button>
+                        {isAdmin && d.status !== "verified" && (
+                          <button
+                            type="button"
+                            onClick={() => void studentsApi.verifyDocument(d.student_id, d.id, { status: "verified" }).then(loadDocuments)}
+                            className="rounded bg-emerald-600 px-2 py-1 text-white hover:bg-emerald-700"
+                          >
+                            Approve
+                          </button>
+                        )}
+                        {isAdmin && d.status !== "rejected" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const reason = window.prompt("Rejection reason:", "Unclear scan, please re-upload");
+                              if (reason !== null) {
+                                void studentsApi.verifyDocument(d.student_id, d.id, { status: "rejected", rejection_reason: reason }).then(loadDocuments);
+                              }
+                            }}
+                            className="rounded bg-red-600 px-2 py-1 text-white hover:bg-red-700"
+                          >
+                            Reject
+                          </button>
                         )}
                       </td>
                     </tr>

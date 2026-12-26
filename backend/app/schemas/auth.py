@@ -40,6 +40,7 @@ class AdminUserCreateRequest(UserBase):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=72)
+    portal_role: UserRole | None = None
 
     @field_validator("password")
     @classmethod

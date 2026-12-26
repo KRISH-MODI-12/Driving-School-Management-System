@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Building2, Calendar, FileBadge2, Plus, RefreshCw } from "lucide-react";
+import { apiRequest } from "../api/client";
 import { rtoApi } from "../api/rto";
 import { studentsApi } from "../api/students";
 import { StatCard } from "../components/StatCard";
@@ -14,7 +15,25 @@ import type {
 import type { Student } from "../types/student";
 
 export function RTOPanel() {
-  const [subTab, setSubTab] = useState<"ll" | "dl" | "tests" | "offices">("ll");
+  const [subTab, setSubTab] = useState<"ll" | "dl" | "tests" | "offices" | "expiries">("ll");
+  const [expiries, setExpiries] = useState<{
+    expired_count: number;
+    expiring_soon_count: number;
+    valid_count: number;
+    items: {
+      id: number;
+      licence_type: string;
+      application_ref: string;
+      licence_number: string | null;
+      student_code: string;
+      student_name: string;
+      issue_date: string | null;
+      expiry_date: string;
+      expiry_status: string;
+      days_remaining: number;
+      is_demo: boolean;
+    }[];
+  } | null>(null);
   const [dash, setDash] = useState<RTODashboard | null>(null);
   const [llList, setLlList] = useState<LLApplication[]>([]);
   const [dlList, setDlList] = useState<DLApplication[]>([]);
@@ -57,13 +76,14 @@ export function RTOPanel() {
   async function loadAll() {
     setError(null);
     try {
-      const [d, ll, dl, t, o, s] = await Promise.all([
+      const [d, ll, dl, t, o, s, exp] = await Promise.all([
         rtoApi.dashboard(),
         rtoApi.listLL(),
         rtoApi.listDL(),
         rtoApi.listTests(),
         rtoApi.listOffices(),
         studentsApi.list({ page: 1, page_size: 100 }),
+        apiRequest<NonNullable<typeof expiries>>("/rto/expiries?within_days=30"),
       ]);
       setDash(d);
       setLlList(ll);
@@ -71,6 +91,7 @@ export function RTOPanel() {
       setTests(t);
       setOffices(o);
       setStudents(s.items);
+      setExpiries(exp);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load RTO data.");
     }
@@ -209,6 +230,7 @@ export function RTOPanel() {
             ["ll", "Learner's Licences"],
             ["dl", "Driving Licences"],
             ["tests", "RTO Tests & Retests"],
+            ["expiries", "Licence Expiries"],
             ["offices", "RTO Offices"],
           ] as const
         ).map(([id, label]) => (
@@ -702,6 +724,58 @@ export function RTOPanel() {
                 <span className="text-xs">{o.is_active ? "Active" : "Inactive"}</span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {subTab === "expiries" && expiries && (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <StatCard label="Expired Licences" value={expiries.expired_count} />
+            <StatCard label="Expiring Within 30d" value={expiries.expiring_soon_count} />
+            <StatCard label="Valid Licences" value={expiries.valid_count} />
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 uppercase text-slate-500 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Type</th>
+                  <th className="px-4 py-3">Licence / Ref</th>
+                  <th className="px-4 py-3">Issue / Expiry</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {expiries.items.map((item) => (
+                  <tr key={`${item.licence_type}-${item.id}`}>
+                    <td className="px-4 py-2.5">
+                      <span className="font-medium">{item.student_name}</span>{" "}
+                      <span className="font-mono text-slate-500">({item.student_code})</span>
+                      {item.is_demo && (
+                        <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                          DEMO
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5">{item.licence_type}</td>
+                    <td className="px-4 py-2.5 font-mono">{item.licence_number ?? item.application_ref}</td>
+                    <td className="px-4 py-2.5">{item.issue_date ?? "—"} / {item.expiry_date}</td>
+                    <td className="px-4 py-2.5">
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                        item.expiry_status === "expired"
+                          ? "bg-red-100 text-red-700"
+                          : item.expiry_status === "expiring_soon"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-emerald-100 text-emerald-700"
+                      }`}>
+                        {item.expiry_status.replace("_", " ")} ({item.days_remaining}d)
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

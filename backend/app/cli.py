@@ -14,6 +14,7 @@ from app.services.backup_service import (
     list_database_backups,
     restore_database_backup,
 )
+from app.services.demo_seed_service import purge_demo_data, seed_demo_data
 
 
 def cmd_seed_admin() -> int:
@@ -53,8 +54,20 @@ def main() -> int:
     sub.add_parser("list-backups", help="List available database backups")
     restore_p = sub.add_parser("restore", help="Restore database from a named backup file")
     restore_p.add_argument("filename", help="Backup filename inside BACKUP_DIR")
+    sub.add_parser("seed-demo", help="Deterministically seed 100 demo students and 8 demo instructors")
+    sub.add_parser("purge-demo", help="Remove only DEMO-marked records without touching real records")
 
     args = parser.parse_args()
+    if args.command == "seed-demo":
+        with SessionLocal() as db:
+            summary = seed_demo_data(db)
+        print(f"Demo seed complete: {summary}")
+        return 0
+    if args.command == "purge-demo":
+        with SessionLocal() as db:
+            summary = purge_demo_data(db)
+        print(f"Demo purge complete: {summary}")
+        return 0
     if args.command == "seed-admin":
         return cmd_seed_admin()
     if args.command == "backup":

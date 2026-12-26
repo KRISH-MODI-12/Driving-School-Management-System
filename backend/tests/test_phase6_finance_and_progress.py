@@ -251,7 +251,14 @@ def test_cancellation_adjustment_extra_lessons_and_progress(
         headers={"Authorization": f"Bearer {admin_tok}"},
     ).json()
 
-    # Create & cancel a booking -> apply cancellation charge adjustment on invoice
+    # Create & cancel a booking at a deterministic daytime slot (10:00 IST) -> apply cancellation charge adjustment
+    from zoneinfo import ZoneInfo
+
+    ist_daytime = (
+        (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=2))
+        .replace(hour=10, minute=0, second=0, microsecond=0)
+        .isoformat()
+    )
     bk = client.post(
         "/api/v1/bookings",
         json={
@@ -259,7 +266,7 @@ def test_cancellation_adjustment_extra_lessons_and_progress(
             "enrollment_id": enr["id"],
             "instructor_id": inst["id"],
             "vehicle_id": car["id"],
-            "start_time": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            "start_time": ist_daytime,
         },
         headers={"Authorization": f"Bearer {admin_tok}"},
     ).json()

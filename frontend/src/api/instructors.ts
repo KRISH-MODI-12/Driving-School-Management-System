@@ -39,18 +39,23 @@ export const instructorsApi = {
     joining_date?: string;
     specialization?: string;
     notes?: string;
+    assigned_vehicle_id?: number;
   }) => apiRequest<Instructor>("/instructors", { method: "POST", body: JSON.stringify(payload) }),
   update: (
     id: number,
     payload: Partial<{
       full_name: string;
+      email: string;
       phone: string;
+      licence_number: string;
       licence_expiry: string;
       qualified_vehicles: VehicleCategory[];
       monthly_salary_inr: number;
       employment_status: EmploymentStatus;
+      joining_date: string;
       specialization: string;
       notes: string;
+      assigned_vehicle_id: number | null;
     }>
   ) => apiRequest<Instructor>(`/instructors/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   updateSelf: (id: number, payload: { phone?: string; specialization?: string; notes?: string }) =>
@@ -96,8 +101,8 @@ export const instructorsApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  listAssignedStudents: (instructorId: number) =>
-    apiRequest<StudentAssignment[]>(`/instructors/${instructorId}/students`),
+  listAssignedStudents: (instructorId: number, activeOnly = true) =>
+    apiRequest<StudentAssignment[]>(`/instructors/${instructorId}/students?active_only=${activeOnly}`),
   listSalaries: (instructorId: number) =>
     apiRequest<SalaryRecord[]>(`/instructors/${instructorId}/salaries`),
   createSalary: (

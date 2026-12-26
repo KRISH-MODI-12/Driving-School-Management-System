@@ -85,7 +85,7 @@ def register_instructor(
     request: Request,
     actor: User = Depends(require_roles(UserRole.ADMIN)),
     db: Session = Depends(get_db),
-) -> Instructor:
+) -> InstructorOut:
     """Create a new instructor profile (Admin only)."""
     return create_instructor(db, payload, actor=actor, request=request)
 
@@ -144,9 +144,9 @@ def get_instructor_detail(
     instructor_id: int,
     actor: User = Depends(require_roles(UserRole.ADMIN, UserRole.INSTRUCTOR)),
     db: Session = Depends(get_db),
-) -> Instructor:
+) -> InstructorOut:
     """Get instructor profile (Admin or owning Instructor)."""
-    return get_instructor(db, instructor_id, actor=actor)
+    return get_instructor(db, instructor_id, actor=actor, include_vehicle=True)
 
 
 @router.patch("/{instructor_id}", response_model=InstructorOut)
@@ -156,7 +156,7 @@ def patch_instructor(
     request: Request,
     actor: User = Depends(require_roles(UserRole.ADMIN)),
     db: Session = Depends(get_db),
-) -> Instructor:
+) -> InstructorOut:
     """Update or deactivate an instructor profile (Admin only)."""
     return update_instructor_admin(db, instructor_id, payload, actor=actor, request=request)
 

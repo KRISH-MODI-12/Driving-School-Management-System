@@ -222,3 +222,54 @@ class VehicleFuelExpense(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     vehicle: Mapped["Vehicle"] = relationship(back_populates="fuel_expenses")
+
+
+class IncidentSeverity(str, enum.Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+class IncidentStatus(str, enum.Enum):
+    REPORTED = "reported"
+    UNDER_INSPECTION = "under_inspection"
+    REPAIRING = "repairing"
+    RESOLVED = "resolved"
+
+
+class VehicleIncident(Base):
+    """Vehicle breakdown and incident report with optional photo, severity, and repair cost."""
+
+    __tablename__ = "vehicle_incidents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    vehicle_id: Mapped[int] = mapped_column(
+        ForeignKey("vehicles.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    incident_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    severity: Mapped[IncidentSeverity] = mapped_column(
+        Enum(IncidentSeverity, name="incident_severity", values_callable=lambda e: [m.value for m in e]),
+        default=IncidentSeverity.MEDIUM,
+        nullable=False,
+    )
+    status: Mapped[IncidentStatus] = mapped_column(
+        Enum(IncidentStatus, name="incident_status", values_callable=lambda e: [m.value for m in e]),
+        default=IncidentStatus.REPORTED,
+        index=True,
+        nullable=False,
+    )
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    repair_cost_inr: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    resolution_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    photo_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    photo_stored_name: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    photo_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reported_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    vehicle = relationship("Vehicle")

@@ -19,10 +19,19 @@ export const coursesApi = {
 };
 
 export const studentsApi = {
-  list: (params: { search?: string; status?: StudentStatus | ""; page?: number; page_size?: number }) => {
+  list: (params: {
+    search?: string;
+    status?: StudentStatus | "";
+    course_id?: number;
+    instructor_id?: number;
+    page?: number;
+    page_size?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params.search) qs.set("search", params.search);
     if (params.status) qs.set("status", params.status);
+    if (params.course_id) qs.set("course_id", String(params.course_id));
+    if (params.instructor_id) qs.set("instructor_id", String(params.instructor_id));
     if (params.page) qs.set("page", String(params.page));
     if (params.page_size) qs.set("page_size", String(params.page_size));
     return apiRequest<PaginatedStudents>(`/students?${qs.toString()}`);
@@ -40,6 +49,14 @@ export const studentsApi = {
   }) => apiRequest<Student>("/students", { method: "POST", body: JSON.stringify(payload) }),
   getProfile: (studentId: number) => apiRequest<StudentProfile>(`/students/${studentId}`),
   getMyProfile: () => apiRequest<StudentProfile>("/students/me"),
+  updateMe: (payload: {
+    phone?: string;
+    date_of_birth?: string;
+    address?: string;
+    emergency_contact_name?: string;
+    emergency_contact_phone?: string;
+    emergency_contact_relation?: string;
+  }) => apiRequest<Student>("/students/me", { method: "PATCH", body: JSON.stringify(payload) }),
   update: (
     studentId: number,
     payload: Partial<{
@@ -67,6 +84,24 @@ export const studentsApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  listMyDocuments: () => apiRequest<StudentDocument[]>("/students/me/documents"),
+  listDocumentQueue: (status?: DocumentStatus | "") =>
+    apiRequest<
+      {
+        id: number;
+        student_id: number;
+        student_code: string;
+        student_name: string;
+        doc_type: string;
+        original_filename: string;
+        content_type: string;
+        file_size_bytes: number;
+        expiry_date: string | null;
+        status: DocumentStatus;
+        rejection_reason: string | null;
+        created_at: string;
+      }[]
+    >(`/students/documents/queue${status ? `?status=${status}` : ""}`),
   uploadDocument: async (
     studentId: number,
     payload: { doc_type: string; expiry_date?: string; file: File }

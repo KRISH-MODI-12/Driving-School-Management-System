@@ -5,7 +5,7 @@ import { useAuth } from "../auth/AuthContext";
 import type { UserRole } from "../types/auth";
 
 export function LoginPage({ portalRole }: { portalRole?: UserRole }) {
-  const { login, logout, register } = useAuth();
+  const { login, register } = useAuth();
   const navigate = useNavigate();
 
   const [selectedPortal, setSelectedPortal] = useState<UserRole>(portalRole || "student");
@@ -27,12 +27,7 @@ export function LoginPage({ portalRole }: { portalRole?: UserRole }) {
 
     try {
       if (mode === "login") {
-        const user = await login(email, password);
-        if (portalRole && user.role !== portalRole) {
-          await logout();
-          setError(`This account (${user.role}) cannot sign in via the ${portalRole} portal.`);
-          return;
-        }
+        const user = await login(email, password, activePortal);
         navigate(`/${user.role}`, { replace: true });
       } else {
         await register({

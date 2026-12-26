@@ -48,6 +48,19 @@ class StudentUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
 
 
+class StudentSelfUpdate(BaseModel):
+    """Permitted personal fields a student may update on their own profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str | None = Field(default=None, min_length=7, max_length=20)
+    date_of_birth: date | None = None
+    address: str | None = Field(default=None, max_length=500)
+    emergency_contact_name: str | None = Field(default=None, min_length=2, max_length=150)
+    emergency_contact_phone: str | None = Field(default=None, min_length=7, max_length=20)
+    emergency_contact_relation: str | None = Field(default=None, max_length=60)
+
+
 class StudentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -67,6 +80,14 @@ class StudentOut(BaseModel):
     notes: str | None
     created_at: datetime
     updated_at: datetime
+    enrolled_course: str | None = None
+    assigned_instructor: str | None = None
+    enrolled_at: datetime | None = None
+    payment_status: str | None = None
+    attendance_rate: str | None = None
+    learning_progress_percent: int | None = None
+    licence_status: str | None = None
+    is_demo: bool = False
 
 
 class PaginatedStudentsOut(BaseModel):

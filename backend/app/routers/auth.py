@@ -45,7 +45,13 @@ def login(
     db: Session = Depends(get_db),
 ) -> TokenResponse:
     """Authenticate and return access and refresh JWT tokens."""
-    return authenticate_user(db, payload.email, payload.password, request=request)
+    return authenticate_user(
+        db,
+        payload.email,
+        payload.password,
+        portal_role=payload.portal_role,
+        request=request,
+    )
 
 
 @router.post("/refresh", response_model=TokenResponse)

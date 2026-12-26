@@ -24,6 +24,7 @@ class InstructorCreate(BaseModel):
     joining_date: date | None = None
     specialization: str | None = Field(default=None, max_length=150)
     notes: str | None = Field(default=None, max_length=1000)
+    assigned_vehicle_id: int | None = None
 
 
 class InstructorUpdate(BaseModel):
@@ -35,8 +36,10 @@ class InstructorUpdate(BaseModel):
     qualified_vehicles: list[VehicleCategory] | None = Field(default=None, min_length=1)
     monthly_salary_inr: int | None = Field(default=None, ge=0, le=500000)
     employment_status: EmploymentStatus | None = None
+    joining_date: date | None = None
     specialization: str | None = Field(default=None, max_length=150)
     notes: str | None = Field(default=None, max_length=1000)
+    assigned_vehicle_id: int | None = None
 
 
 class InstructorSelfUpdate(BaseModel):
@@ -62,6 +65,8 @@ class InstructorOut(BaseModel):
     joining_date: date | None
     specialization: str | None
     notes: str | None
+    assigned_vehicle_id: int | None = None
+    assigned_vehicle_label: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -143,6 +148,10 @@ class MonthlyAttendanceSummaryOut(BaseModel):
     half_days: int
     absent_days: int
     leave_days: int
+    total_completed_lessons: int = 0
+    total_teaching_hours: float = 0.0
+    monthly_completed_lessons: int = 0
+    monthly_teaching_hours: float = 0.0
     records: list[AttendanceOut]
 
 

@@ -1,0 +1,5 @@
+# Optional Computer Vision dependencies (Phase 9 & Camera Lab)
+# Install with: pip install -r requirements.txt -r requirements-cv.txt
+opencv-python-headless>=4.10.0
+mediapipe>=0.10.0
+ultralytics>=8.3.0

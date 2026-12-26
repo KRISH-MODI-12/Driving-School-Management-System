@@ -1,0 +1,81 @@
+"""Tests for AI & Progress Reports demo seeding, varied student metrics, and instructor RBAC."""
+
+from datetime import date
+
+from fastapi.testclient import TestClient
+
+from app.models.course import VehicleCategory
+from app.models.instructor import (
+    EmploymentStatus,
+    Instructor,
+    StudentInstructorAssignment,
+)
+from app.models.student import Student, StudentStatus
+from app.models.user import User, UserRole
+from app.services.auth_service import hash_password
+from app.services.demo_ai_performance_seed import seed_demo_ai_performance_data
+
+
+def _token(client: TestClient, email: str, pw: str) -> str:
+    r = client.post("/api/v1/auth/login", json={"email": email, "password": pw})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def test_ai_performance_demo_seeding_varied_scores_and_rbac(client: TestClient, db_session) -> None:
+    pw = "AiPerf!2026"
+    inst1_u = User(email="aip.inst1@drivex.app", full_name="AIP Inst 1", password_hash=hash_password(pw), role=UserRole.INSTRUCTOR, is_active=True)
+    inst2_u = User(email="aip.inst2@drivex.app", full_name="AIP Inst 2", password_hash=hash_password(pw), role=UserRole.INSTRUCTOR, is_active=True)
+    stu1_u = User(email="aip.stu1@drivex.app", full_name="Nisha Mehta", password_hash=hash_password(pw), role=UserRole.STUDENT, is_active=True)
+    stu2_u = User(email="aip.stu2@drivex.app", full_name="Aarav Shah", password_hash=hash_password(pw), role=UserRole.STUDENT, is_active=True)
+    db_session.add_all([inst1_u, inst2_u, stu1_u, stu2_u])
+    db_session.flush()
+
+    inst1 = Instructor(user_id=inst1_u.id, instructor_code="INST-AIP-1", full_name="AIP Inst 1", email=inst1_u.email, phone="9822220001", licence_number="MH12AIP01", licence_expiry=date(2028, 12, 31), employment_status=EmploymentStatus.ACTIVE)
+    inst2 = Instructor(user_id=inst2_u.id, instructor_code="INST-AIP-2", full_name="AIP Inst 2", email=inst2_u.email, phone="9822220002", licence_number="MH12AIP02", licence_expiry=date(2028, 12, 31), employment_status=EmploymentStatus.ACTIVE)
+    stu1 = Student(user_id=stu1_u.id, student_code="DEMO-STU-0052", qr_token="QR-AIP-52", full_name="Nisha Mehta", email=stu1_u.email, phone="9822220052", emergency_contact_name="EC", emergency_contact_phone="9822220099", status=StudentStatus.ACTIVE)
+    stu2 = Student(user_id=stu2_u.id, student_code="DEMO-STU-0001", qr_token="QR-AIP-01", full_name="Aarav Shah", email=stu2_u.email, phone="9822220003", emergency_contact_name="EC", emergency_contact_phone="9822220098", status=StudentStatus.ACTIVE)
+    db_session.add_all([inst1, inst2, stu1, stu2])
+    db_session.flush()
+
+    db_session.add_all([
+        StudentInstructorAssignment(student_id=stu1.id, instructor_id=inst1.id, vehicle_category=VehicleCategory.CAR, is_active=True),
+        StudentInstructorAssignment(student_id=stu2.id, instructor_id=inst2.id, vehicle_category=VehicleCategory.CAR, is_active=True),
+    ])
+    db_session.commit()
+
+    # Idempotent seeding
+    res1 = seed_demo_ai_performance_data(db_session)
+    res2 = seed_demo_ai_performance_data(db_session)
+    assert res1["simulator_sessions_created"] == 12  # 6 weeks * 2 students
+    assert res1["theory_attempts_created"] == 8     # 4 attempts * 2 students
+    assert res2["simulator_sessions_created"] == 0
+    assert res2["theory_attempts_created"] == 0
+
+    inst1_tok = _token(client, inst1_u.email, pw)
+    inst2_tok = _token(client, inst2_u.email, pw)
+    stu1_tok = _token(client, stu1_u.email, pw)
+
+    # Instructor 1 accesses assigned stu1 (200) and is blocked from unassigned stu2 (403)
+    r_s1 = client.get(f"/api/v1/learning/ai-report/student/{stu1.id}", headers={"Authorization": f"Bearer {inst1_tok}"})
+    assert r_s1.status_code == 200, r_s1.text
+    d1 = r_s1.json()
+    assert d1["is_simulated_demo"] is True
+    assert d1["driving_accuracy_pct"] is not None
+    assert d1["safety_score"] is not None
+    assert len(d1["weekly_progress"]) >= 5
+    assert d1["ai_vs_instructor"]["ai_simulator_avg"] is not None
+    assert d1["ai_vs_instructor"]["theory_test_avg"] is not None
+    assert len(d1["repeated_mistakes"]) >= 1
+    assert "severity" in d1["repeated_mistakes"][0]
+
+    assert client.get(f"/api/v1/learning/ai-report/student/{stu2.id}", headers={"Authorization": f"Bearer {inst1_tok}"}).status_code == 403
+
+    # Instructor 2 accesses assigned stu2 -> distinct scores from stu1
+    r_s2 = client.get(f"/api/v1/learning/ai-report/student/{stu2.id}", headers={"Authorization": f"Bearer {inst2_tok}"})
+    assert r_s2.status_code == 200
+    d2 = r_s2.json()
+    assert d2["overall_driving_score"] != d1["overall_driving_score"]
+
+    # Student 1 accesses /learning/ai-report
+    assert client.get("/api/v1/learning/ai-report", headers={"Authorization": f"Bearer {stu1_tok}"}).status_code == 200

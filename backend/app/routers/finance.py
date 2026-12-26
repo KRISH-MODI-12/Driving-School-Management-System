@@ -87,6 +87,62 @@ def get_invoice_detail(
     return get_invoice(db, invoice_id, actor=actor)
 
 
+@router.get("/invoices/{invoice_id}/gst-summary")
+def get_gst_invoice_summary(
+    invoice_id: int,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return configurable GST tax invoice breakdown (CGST/SGST or IGST) for printing/PDF."""
+    from decimal import Decimal, ROUND_HALF_UP
+    from app.core.config import get_settings
+    from app.models.student import Student
+
+    inv = get_invoice(db, invoice_id, actor=actor)
+    student = db.get(Student, inv.student_id)
+    settings = get_settings()
+
+    gst_total = Decimal(inv.gst_total)
+    if settings.GST_SUPPLY_MODE.lower() == "interstate":
+        cgst = Decimal("0.00")
+        sgst = Decimal("0.00")
+        igst = gst_total
+    else:
+        cgst = (gst_total / Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        sgst = gst_total - cgst
+        igst = Decimal("0.00")
+
+    return {
+        "invoice": inv.model_dump(),
+        "school": {
+            "legal_name": settings.SCHOOL_LEGAL_NAME,
+            "address": settings.SCHOOL_ADDRESS or None,
+            "gstin": settings.SCHOOL_GSTIN or None,
+            "supply_mode": settings.GST_SUPPLY_MODE,
+        },
+        "student_billing": {
+            "student_code": student.student_code if student else "",
+            "full_name": student.full_name if student else "",
+            "email": student.email if student else "",
+            "phone": student.phone if student else "",
+            "address": student.address if student else None,
+        },
+        "tax_breakdown": {
+            "taxable_amount": str(inv.subtotal_tuition),
+            "cgst_amount": str(cgst),
+            "sgst_amount": str(sgst),
+            "igst_amount": str(igst),
+            "gst_total": str(gst_total),
+            "govt_fee_total": str(inv.govt_fee_total),
+            "discount_total": str(inv.discount_total),
+            "adjustment_total": str(inv.adjustment_total),
+            "grand_total": str(inv.total_amount),
+            "amount_paid": str(inv.amount_paid),
+            "balance_due": str(inv.balance_due),
+        },
+    }
+
+
 @router.post("/invoices/{invoice_id}/issue", response_model=InvoiceOut)
 def issue_invoice(
     invoice_id: int,

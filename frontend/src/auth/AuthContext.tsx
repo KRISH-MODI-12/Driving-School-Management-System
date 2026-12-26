@@ -1,11 +1,19 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { authApi, clearStoredTokens, getStoredTokens, setStoredTokens } from "../api/client";
-import type { User } from "../types/auth";
+import {
+  AUTH_EXPIRED_EVENT,
+  abortInflightRequests,
+  authApi,
+  clearStoredTokens,
+  getStoredTokens,
+  resetLogoutState,
+  setStoredTokens,
+} from "../api/client";
+import type { User, UserRole } from "../types/auth";
 
 interface AuthContextValue {
   user: User | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<User>;
+  login: (email: string, password: string, portalRole?: UserRole) => Promise<User>;
   register: (payload: {
     email: string;
     full_name: string;
@@ -22,10 +30,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    const { accessToken } = getStoredTokens();
-    if (!accessToken) {
+    const handleExpired = () => {
+      clearStoredTokens();
+      setUser(null);
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleExpired);
+
+    const { accessToken, refreshToken } = getStoredTokens();
+    if (!accessToken && !refreshToken) {
       setIsLoading(false);
-      return;
+      return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleExpired);
     }
     authApi
       .me()
@@ -35,10 +49,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       })
       .finally(() => setIsLoading(false));
+
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleExpired);
   }, []);
 
-  async function login(email: string, password: string): Promise<User> {
-    const res = await authApi.login(email, password);
+  async function login(email: string, password: string, portalRole?: UserRole): Promise<User> {
+    resetLogoutState();
+    const res = await authApi.login(email, password, portalRole);
+    if (portalRole && res.user.role !== portalRole) {
+      clearStoredTokens();
+      setUser(null);
+      throw new Error("This account does not belong to the selected portal.");
+    }
     setStoredTokens(res.access_token, res.refresh_token);
     setUser(res.user);
     return res.user;
@@ -54,14 +76,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout(): Promise<void> {
-    const { refreshToken } = getStoredTokens();
+    const { accessToken, refreshToken } = getStoredTokens();
+    abortInflightRequests();
+    clearStoredTokens();
+    setUser(null);
     try {
-      await authApi.logout(refreshToken);
+      if (accessToken || refreshToken) {
+        await authApi.logout(refreshToken, accessToken);
+      }
     } catch {
-      // Clear local tokens even if network logout fails
+      // Local tokens are already cleared even if network logout fails
     } finally {
-      clearStoredTokens();
-      setUser(null);
+      resetLogoutState();
     }
   }
 

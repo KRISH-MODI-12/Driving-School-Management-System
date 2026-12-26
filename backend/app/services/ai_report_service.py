@@ -36,16 +36,22 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
 
     sim_sessions = db.scalars(
         select(SimulatorSession)
-        .options(selectinload(SimulatorSession.mistakes))
+        .options(
+            selectinload(SimulatorSession.mistakes),
+            selectinload(SimulatorSession.performance),
+        )
         .where(SimulatorSession.student_id == student_id)
         .order_by(SimulatorSession.id.asc())
     ).all()
-    completed_sims = [s for s in sim_sessions if s.overall_score is not None]
+    completed_sims = [
+        s for s in sim_sessions if s.performance is not None and s.performance.score is not None
+    ]
 
     skill_assessments = db.scalars(
         select(DrivingSkillAssessment)
+        .options(selectinload(DrivingSkillAssessment.instructor))
         .where(DrivingSkillAssessment.student_id == student_id)
-        .order_by(DrivingSkillAssessment.id.asc())
+        .order_by(DrivingSkillAssessment.assessed_at.asc(), DrivingSkillAssessment.id.asc())
     ).all()
 
     test_attempts = db.scalars(
@@ -64,7 +70,7 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
     ).all()
 
     # Aggregate actual scores
-    sim_scores = [int(s.overall_score) for s in completed_sims if s.overall_score is not None]
+    sim_scores = [int(s.performance.score) for s in completed_sims if s.performance is not None]
     avg_sim = round(sum(sim_scores) / len(sim_scores), 1) if sim_scores else None
 
     rating_map = {"not_started": 20, "needs_practice": 45, "learning": 62, "competent": 88}
@@ -79,31 +85,56 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
     components = [v for v in (avg_sim, avg_inst, avg_test) if v is not None]
     overall_score = round(sum(components) / len(components), 1) if components else 0.0
 
-    # Repeated mistakes
+    # Repeated mistakes with severity
     mistake_counts: Counter[str] = Counter()
+    mistake_severities: dict[str, Counter[str]] = defaultdict(Counter)
     for s in sim_sessions:
         for m in s.mistakes:
             mistake_counts[m.mistake_type] += 1
+            mistake_severities[m.mistake_type][m.severity] += 1
     repeated_mistakes = [
-        {"mistake_type": k, "count": v} for k, v in mistake_counts.most_common(6)
+        {
+            "mistake_type": k,
+            "count": v,
+            "severity": mistake_severities[k].most_common(1)[0][0] if mistake_severities[k] else "medium",
+        }
+        for k, v in mistake_counts.most_common(6)
     ]
 
     # Weekly & Monthly progress trends
     weekly_buckets: dict[str, list[float]] = defaultdict(list)
+    weekly_sim_buckets: dict[str, list[float]] = defaultdict(list)
+    weekly_test_buckets: dict[str, list[float]] = defaultdict(list)
     monthly_buckets: dict[str, list[float]] = defaultdict(list)
     for s in completed_sims:
-        dt = s.ended_at or s.started_at
-        if dt and s.overall_score is not None:
-            weekly_buckets[_week_label(dt)].append(float(s.overall_score))
-            monthly_buckets[_month_label(dt)].append(float(s.overall_score))
+        dt = s.completed_at or s.started_at
+        if dt and s.performance is not None:
+            sc = float(s.performance.score)
+            wk = _week_label(dt)
+            weekly_buckets[wk].append(sc)
+            weekly_sim_buckets[wk].append(sc)
+            monthly_buckets[_month_label(dt)].append(sc)
     for a in test_attempts:
         dt = a.submitted_at or a.started_at
         if dt:
-            weekly_buckets[_week_label(dt)].append(float(a.accuracy_pct))
-            monthly_buckets[_month_label(dt)].append(float(a.accuracy_pct))
+            sc = float(a.accuracy_pct)
+            wk = _week_label(dt)
+            weekly_buckets[wk].append(sc)
+            weekly_test_buckets[wk].append(sc)
+            monthly_buckets[_month_label(dt)].append(sc)
 
     weekly_progress = [
-        {"period": k, "avg_score": round(sum(v) / len(v), 1), "samples": len(v)}
+        {
+            "period": k,
+            "avg_score": round(sum(v) / len(v), 1),
+            "accuracy_pct": round(sum(weekly_test_buckets[k]) / len(weekly_test_buckets[k]), 1)
+            if weekly_test_buckets[k]
+            else round(sum(v) / len(v), 1),
+            "safety_score": round(sum(weekly_sim_buckets[k]) / len(weekly_sim_buckets[k]), 1)
+            if weekly_sim_buckets[k]
+            else round(sum(v) / len(v), 1),
+            "samples": len(v),
+        }
         for k, v in sorted(weekly_buckets.items())
     ]
     monthly_progress = [
@@ -123,6 +154,13 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
         delta = 0.0
         trend_status = "no_data"
 
+    latest_assessment = skill_assessments[-1] if skill_assessments else None
+    areas_needing_improvement = [
+        a.skill_name
+        for a in skill_assessments
+        if getattr(a.rating, "value", str(a.rating)) in ("not_started", "needs_practice")
+    ][:4]
+
     # AI vs Instructor comparison
     ai_vs_instructor = {
         "ai_simulator_avg": avg_sim,
@@ -139,9 +177,14 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
             if cv_results
             else None
         ),
-        "latest_instructor_remarks": (
-            skill_assessments[-1].notes if skill_assessments else None
-        ),
+        "latest_instructor_remarks": latest_assessment.notes if latest_assessment else None,
+        "latest_assessment_date": latest_assessment.assessed_at.date().isoformat()
+        if latest_assessment and latest_assessment.assessed_at
+        else None,
+        "latest_instructor_name": latest_assessment.instructor.full_name
+        if latest_assessment and latest_assessment.instructor
+        else None,
+        "areas_requiring_improvement": areas_needing_improvement,
     }
 
     # Grounded recommendations
@@ -170,9 +213,14 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
         or any(m["count"] >= 3 for m in repeated_mistakes)
     )
 
+    is_demo_student = student.student_code.startswith("DEMO-STU-") or (
+        student.email.lower() == "demo.student@drivex.app"
+    )
     return {
         "student_id": student.id,
+        "student_code": student.student_code,
         "student_name": student.full_name,
+        "is_simulated_demo": is_demo_student,
         "overall_driving_score": overall_score,
         "driving_accuracy_pct": avg_test if avg_test is not None else avg_sim,
         "safety_score": avg_sim,
@@ -184,7 +232,11 @@ def build_student_ai_report(db: Session, student_id: int) -> dict:
         "monthly_progress": monthly_progress,
         "ai_vs_instructor": ai_vs_instructor,
         "recommendations": recommendations,
-        "data_grounding_note": "Computed strictly from recorded simulator, assessment, CV, and test records.",
+        "data_grounding_note": (
+            "SIMULATED DEMO DATA: Computed deterministically from seeded demo simulator, assessment, and theory test records (rule-based recommendations)."
+            if is_demo_student
+            else "Computed strictly from recorded simulator, assessment, CV, and test records (rule-based recommendations)."
+        ),
     }
 
 

@@ -1,15 +1,18 @@
 """Restricted, RBAC-scoped AI Business Assistant grounded strictly in live database queries."""
 
+from datetime import date, timedelta
+
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking
 from app.models.instructor import Instructor
 from app.models.student import Student, StudentStatus
 from app.models.user import User, UserRole
+from app.models.vehicle import VehicleDocument, VehicleMaintenance
 from app.schemas.intelligence import BusinessAssistantResponse
 from app.services.finance_service import get_finance_dashboard
-from app.services.intelligence_service import get_intelligence_dashboard
+from app.services.intelligence_service import compute_fuel_efficiency, get_intelligence_dashboard
 
 
 def query_business_assistant(db: Session, question: str, actor: User) -> BusinessAssistantResponse:
@@ -116,7 +119,93 @@ def query_business_assistant(db: Session, question: str, actor: User) -> Busines
             role_scope="admin",
         )
 
-    if any(word in q for word in ("vehicle", "fleet", "maintenance", "dtc", "health", "fuel")):
+    if any(word in q for word in ("insurance", "puc", "expiry", "expiring")):
+        cutoff = date.today() + timedelta(days=30)
+        expiring_docs = list(
+            db.scalars(
+                select(VehicleDocument)
+                .options(selectinload(VehicleDocument.vehicle))
+                .where(
+                    VehicleDocument.doc_type.in_(["insurance", "puc"]),
+                    VehicleDocument.expiry_date.is_not(None),
+                    VehicleDocument.expiry_date <= cutoff,
+                )
+                .order_by(VehicleDocument.expiry_date.asc())
+            ).all()
+        )
+        tools_used.append("vehicle_document_expiry_query")
+        items = [
+            f"{d.vehicle.registration_number if d.vehicle else d.vehicle_id} ({d.doc_type.upper()} expires {d.expiry_date})"
+            for d in expiring_docs
+        ]
+        data_grounded = {"expiring_within_30_days": items}
+        ans = (
+            f"{len(items)} vehicle document(s) expiring within 30 days: " + ", ".join(items)
+            if items
+            else "No vehicle insurance or PUC documents are expiring within the next 30 days."
+        )
+        return BusinessAssistantResponse(
+            answer=ans,
+            tools_used=tools_used,
+            data_grounded=data_grounded,
+            role_scope="admin",
+        )
+
+    if any(word in q for word in ("servicing", "service due", "need service")):
+        intel = get_intelligence_dashboard(db)
+        cutoff = date.today() + timedelta(days=14)
+        due_vehicles = [
+            f"{v.registration_number} (next due {v.next_service_date})"
+            for v in intel.vehicle_details
+            if v.next_service_date and date.fromisoformat(v.next_service_date) <= cutoff
+        ]
+        tools_used.append("vehicle_servicing_query")
+        data_grounded = {"vehicles_needing_service": due_vehicles}
+        ans = (
+            f"{len(due_vehicles)} vehicle(s) need servicing within 14 days: " + ", ".join(due_vehicles)
+            if due_vehicles
+            else "No vehicles are currently due for servicing within the next 14 days."
+        )
+        return BusinessAssistantResponse(
+            answer=ans,
+            tools_used=tools_used,
+            data_grounded=data_grounded,
+            role_scope="admin",
+        )
+
+    if any(word in q for word in ("fuel", "efficiency", "mileage")):
+        eff = [f for f in compute_fuel_efficiency(db) if f.km_per_liter is not None]
+        eff.sort(key=lambda x: x.km_per_liter or 999.0)
+        tools_used.append("fuel_efficiency_analytics")
+        low = [f"{f.registration_number} ({f.km_per_liter} km/l)" for f in eff[:3]]
+        data_grounded = {"lowest_efficiency_vehicles": low}
+        ans = (
+            "Lowest fuel efficiency vehicles: " + ", ".join(low)
+            if low
+            else "Not enough odometer-tracked fuel logs to compute km/l efficiency yet."
+        )
+        return BusinessAssistantResponse(
+            answer=ans,
+            tools_used=tools_used,
+            data_grounded=data_grounded,
+            role_scope="admin",
+        )
+
+    if any(word in q for word in ("maintenance", "expense", "cost")):
+        total_maint = int(
+            db.scalar(select(func.coalesce(func.sum(VehicleMaintenance.cost_inr), 0))) or 0
+        )
+        count_maint = int(db.scalar(select(func.count(VehicleMaintenance.id))) or 0)
+        tools_used.append("maintenance_expense_query")
+        data_grounded = {"total_maintenance_cost_inr": total_maint, "records": count_maint}
+        return BusinessAssistantResponse(
+            answer=f"Total recorded maintenance expenses are ₹{total_maint:,} across {count_maint} service/repair record(s).",
+            tools_used=tools_used,
+            data_grounded=data_grounded,
+            role_scope="admin",
+        )
+
+    if any(word in q for word in ("vehicle", "fleet", "dtc", "health")):
         intel = get_intelligence_dashboard(db)
         tools_used.append("vehicle_intelligence_summary")
         data_grounded = {

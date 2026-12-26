@@ -1,0 +1,51 @@
+services:
+  - type: web
+    name: drivex-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: DEMO_MODE
+        value: "false"
+      - key: REDIS_REQUIRED
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: drivex-db
+          property: connectionString
+      - key: REDIS_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: UPLOAD_DIR
+        value: /var/data/drivex/uploads
+      - key: BACKUP_DIR
+        value: /var/data/drivex/backups
+      - key: ENABLE_BACKGROUND_REMINDERS
+        value: "true"
+      - key: SCHOOL_LEGAL_NAME
+        value: DriveX Driving School
+      - key: SCHOOL_GSTIN
+        sync: false
+      - key: GST_SUPPLY_MODE
+        value: intrastate
+    # Note: Render Persistent Disks require a paid web service plan (Starter+).
+    # Mount /var/data/drivex so student documents, incident photos, and backups survive restarts.
+    disk:
+      name: drivex-storage
+      mountPath: /var/data/drivex
+      sizeGB: 10
+
+databases:
+  - name: drivex-db
+    plan: free
+    databaseName: drivex
+    user: drivex

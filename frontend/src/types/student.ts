@@ -33,6 +33,14 @@ export interface Student {
   notes: string | null;
   created_at: string;
   updated_at: string;
+  enrolled_course?: string | null;
+  assigned_instructor?: string | null;
+  enrolled_at?: string | null;
+  payment_status?: string | null;
+  attendance_rate?: string | null;
+  learning_progress_percent?: number | null;
+  licence_status?: string | null;
+  is_demo?: boolean;
 }
 
 export interface PaginatedStudents {

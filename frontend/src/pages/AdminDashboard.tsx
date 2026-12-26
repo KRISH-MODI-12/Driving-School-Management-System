@@ -1,19 +1,23 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Car, Database, ShieldAlert, Users, UserPlus } from "lucide-react";
 import { adminApi, dashboardApi } from "../api/client";
+import { AdminOverviewCharts } from "../components/AdminOverviewCharts";
 import { AppLayout } from "../components/AppLayout";
 import { StatCard } from "../components/StatCard";
 import { AdminDashboardData, BackupEntry, User, UserRole } from "../types/auth";
-import { BookingsPanel } from "./BookingsPanel";
-import { CoursesAdminPanel } from "./CoursesAdminPanel";
-import { FinancePanel } from "./FinancePanel";
-import { IntelligencePanel } from "./IntelligencePanel";
-import { InstructorsPanel } from "./InstructorsPanel";
-import { LearningAdminPanel } from "./LearningAdminPanel";
-import { ProgressPanel } from "./ProgressPanel";
-import { RTOPanel } from "./RTOPanel";
-import { StudentsPanel } from "./StudentsPanel";
-import { VehiclesPanel } from "./VehiclesPanel";
+
+const BookingsPanel = lazy(() => import("./BookingsPanel").then((m) => ({ default: m.BookingsPanel })));
+const CoursesAdminPanel = lazy(() => import("./CoursesAdminPanel").then((m) => ({ default: m.CoursesAdminPanel })));
+const ExamAnalyticsPanel = lazy(() => import("./ExamAnalyticsPanel").then((m) => ({ default: m.ExamAnalyticsPanel })));
+const FinancePanel = lazy(() => import("./FinancePanel").then((m) => ({ default: m.FinancePanel })));
+const IntelligencePanel = lazy(() => import("./IntelligencePanel").then((m) => ({ default: m.IntelligencePanel })));
+const InstructorsPanel = lazy(() => import("./InstructorsPanel").then((m) => ({ default: m.InstructorsPanel })));
+const LearningAdminPanel = lazy(() => import("./LearningAdminPanel").then((m) => ({ default: m.LearningAdminPanel })));
+const NotificationsAdminPanel = lazy(() => import("./NotificationsAdminPanel").then((m) => ({ default: m.NotificationsAdminPanel })));
+const ProgressPanel = lazy(() => import("./ProgressPanel").then((m) => ({ default: m.ProgressPanel })));
+const RTOPanel = lazy(() => import("./RTOPanel").then((m) => ({ default: m.RTOPanel })));
+const StudentsPanel = lazy(() => import("./StudentsPanel").then((m) => ({ default: m.StudentsPanel })));
+const VehiclesPanel = lazy(() => import("./VehiclesPanel").then((m) => ({ default: m.VehiclesPanel })));
 
 export function AdminDashboard() {
   const [tab, setTab] = useState("overview");
@@ -32,21 +36,29 @@ export function AdminDashboard() {
   async function loadAll() {
     setError(null);
     try {
-      const [dash, userList, backupList] = await Promise.all([
-        dashboardApi.admin(),
-        adminApi.listUsers(),
-        adminApi.listBackups(),
-      ]);
+      const dash = await dashboardApi.admin();
       setData(dash);
-      setUsers(userList);
-      setBackups(backupList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load admin data.");
     }
   }
 
+  async function loadUsersAndBackups() {
+    try {
+      const [userList, backupList] = await Promise.all([
+        adminApi.listUsers(),
+        adminApi.listBackups(),
+      ]);
+      setUsers(userList);
+      setBackups(backupList);
+    } catch {
+      // loaded on demand when opening users/backups tab
+    }
+  }
+
   useEffect(() => {
     void loadAll();
+    void loadUsersAndBackups();
   }, []);
 
   async function handleCreateUser(e: React.FormEvent) {
@@ -112,6 +124,8 @@ export function AdminDashboard() {
         { id: "learning-admin", label: "Learning & Question Bank" },
         { id: "intelligence", label: "Vehicle Intelligence" },
         { id: "rto", label: "Licence & RTO" },
+        { id: "exams", label: "Examination Analytics" },
+        { id: "notifications", label: "Notifications & Reminders" },
         { id: "users", label: "Users & RBAC", badge: String(users.length) },
         { id: "backups", label: "Backups & Recovery", badge: String(backups.length) },
       ]}
@@ -122,40 +136,49 @@ export function AdminDashboard() {
         </div>
       )}
 
-      {!data ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-          Loading live metrics...
-        </div>
-      ) : tab === "overview" ? (
-        <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard
-              label="Registered Users"
-              value={data.metrics.total_users}
-              hint={`${data.metrics.active_enrollments ?? 0} active enrollments · ${data.metrics.expired_enrollments ?? 0} expired`}
-              icon={<Users className="h-5 w-5" />}
-            />
-            <StatCard
-              label="Total Revenue"
-              value={`₹${(data.metrics.total_revenue_inr ?? 0).toLocaleString("en-IN")}`}
-              hint={`Pending: ₹${(data.metrics.pending_payments_inr ?? 0).toLocaleString("en-IN")}`}
-              icon={<UserPlus className="h-5 w-5" />}
-            />
-            <StatCard
-              label="Active Courses"
-              value={data.metrics.active_courses ?? data.courses.length}
-              hint={`Inactive: ${data.metrics.inactive_courses ?? 0} · ${data.metrics.registered_instructors} instructors`}
-              icon={<Car className="h-5 w-5" />}
-            />
-            <StatCard
-              label="Recent Audit Events"
-              value={data.recent_audit_events.length}
-              hint="Live security trail"
-              icon={<ShieldAlert className="h-5 w-5" />}
-            />
-          </div>
+      <div className={tab === "overview" ? "space-y-6" : "hidden"}>
+        {!data ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard
+                label="Registered Users"
+                value={data.metrics.total_users}
+                hint={`${data.metrics.active_enrollments ?? 0} active enrollments · ${data.metrics.expired_enrollments ?? 0} expired`}
+                icon={<Users className="h-5 w-5" />}
+              />
+              <StatCard
+                label="Total Revenue"
+                value={`₹${(data.metrics.total_revenue_inr ?? 0).toLocaleString("en-IN")}`}
+                hint={`Pending: ₹${(data.metrics.pending_payments_inr ?? 0).toLocaleString("en-IN")}`}
+                icon={<UserPlus className="h-5 w-5" />}
+              />
+              <StatCard
+                label="Active Courses"
+                value={data.metrics.active_courses ?? data.courses.length}
+                hint={`Inactive: ${data.metrics.inactive_courses ?? 0} · ${data.metrics.registered_instructors} instructors`}
+                icon={<Car className="h-5 w-5" />}
+              />
+              <StatCard
+                label="Recent Audit Events"
+                value={data.recent_audit_events.length}
+                hint="Live security trail"
+                icon={<ShieldAlert className="h-5 w-5" />}
+              />
+            </div>
+          )}
 
-          <div className="grid gap-6 lg:grid-cols-2">
+          <AdminOverviewCharts />
+
+          {data && (
+            <div className="grid gap-6 lg:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="mb-3 text-sm font-semibold">Standard Course Catalog</h2>
               <div className="overflow-x-auto">
@@ -202,8 +225,18 @@ export function AdminDashboard() {
               )}
             </div>
           </div>
-        </div>
-      ) : tab === "students" ? (
+          )}
+      </div>
+
+      {tab !== "overview" && (
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+              Loading module...
+            </div>
+          }
+        >
+          {tab === "students" ? (
         <StudentsPanel />
       ) : tab === "instructors" ? (
         <InstructorsPanel />
@@ -223,6 +256,10 @@ export function AdminDashboard() {
         <IntelligencePanel isAdmin />
       ) : tab === "rto" ? (
         <RTOPanel />
+      ) : tab === "exams" ? (
+        <ExamAnalyticsPanel />
+      ) : tab === "notifications" ? (
+        <NotificationsAdminPanel />
       ) : tab === "users" ? (
         <div className="space-y-6">
           <form
@@ -350,6 +387,8 @@ export function AdminDashboard() {
             </ul>
           )}
         </div>
+      )}
+        </Suspense>
       )}
     </AppLayout>
   );

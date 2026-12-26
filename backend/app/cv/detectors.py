@@ -1,9 +1,18 @@
 """Lightweight, lazy-loaded CV detectors with CPU fallback and explicit uncertainty handling."""
 
-from typing import Any
+from __future__ import annotations
 
-import cv2
-import numpy as np
+from typing import TYPE_CHECKING, Any
+
+try:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover - optional CV profile
+    cv2 = None  # type: ignore
+    np = None  # type: ignore
+
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.cv.interfaces import DetectionObservation
 

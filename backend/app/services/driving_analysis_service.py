@@ -23,6 +23,7 @@ from app.models.driving_analysis import (
     ReviewDecision,
     VideoAnalysisJob,
 )
+from app.models.instructor import Instructor, StudentInstructorAssignment
 from app.models.student import Student
 from app.models.user import User, UserRole
 from app.schemas.driving_analysis import (
@@ -285,16 +286,41 @@ def _serialize_job(job: VideoAnalysisJob) -> VideoJobOut:
     )
 
 
-def list_jobs(db: Session, actor: User) -> list[VideoJobOut]:
-    stmt = select(VideoAnalysisJob).options(
-        selectinload(VideoAnalysisJob.video).selectinload(DrivingVideo.student),
-        selectinload(VideoAnalysisJob.result),
+def _assigned_student_ids_for_instructor(db: Session, actor: User) -> set[int]:
+    inst = db.scalar(select(Instructor).where(Instructor.user_id == actor.id))
+    if inst is None:
+        return set()
+    return set(
+        db.scalars(
+            select(StudentInstructorAssignment.student_id).where(
+                StudentInstructorAssignment.instructor_id == inst.id,
+                StudentInstructorAssignment.is_active.is_(True),
+            )
+        ).all()
     )
+
+
+def list_jobs(db: Session, actor: User) -> list[VideoJobOut]:
+    stmt = (
+        select(VideoAnalysisJob)
+        .join(DrivingVideo)
+        .options(
+            selectinload(VideoAnalysisJob.video).selectinload(DrivingVideo.student),
+            selectinload(VideoAnalysisJob.result),
+        )
+    )
+    if not get_settings().is_demo_mode_enabled:
+        stmt = stmt.where(~DrivingVideo.stored_filename.startswith("SIM-DEMO-DA-"))
     if actor.role == UserRole.STUDENT:
         st = db.scalar(select(Student).where(Student.user_id == actor.id))
         if st is None:
             return []
-        stmt = stmt.join(DrivingVideo).where(DrivingVideo.student_id == st.id)
+        stmt = stmt.where(DrivingVideo.student_id == st.id)
+    elif actor.role == UserRole.INSTRUCTOR:
+        assigned = _assigned_student_ids_for_instructor(db, actor)
+        if not assigned:
+            return []
+        stmt = stmt.where(DrivingVideo.student_id.in_(assigned))
     rows = list(db.scalars(stmt.order_by(VideoAnalysisJob.id.desc()).limit(50)).all())
     return [_serialize_job(r) for r in rows]
 
@@ -305,6 +331,10 @@ def get_job_detail(db: Session, job_id: int, actor: User) -> VideoJobOut:
         not job.video or not job.video.student or job.video.student.user_id != actor.id
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if actor.role == UserRole.INSTRUCTOR:
+        assigned = _assigned_student_ids_for_instructor(db, actor)
+        if not job.video or job.video.student_id not in assigned:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     return _serialize_job(job)
 
 
@@ -344,6 +374,10 @@ def get_result_detail(db: Session, result_id: int, actor: User) -> AnalysisResul
     student = db.get(Student, res.student_id)
     if actor.role == UserRole.STUDENT and (student is None or student.user_id != actor.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if actor.role == UserRole.INSTRUCTOR:
+        assigned = _assigned_student_ids_for_instructor(db, actor)
+        if res.student_id not in assigned:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     out = _serialize_result(res, student_view=(actor.role == UserRole.STUDENT))
     out.student_name = student.full_name if student else None
     return out
@@ -353,23 +387,28 @@ def get_my_results(db: Session, actor: User) -> list[AnalysisResultOut]:
     st = db.scalar(select(Student).where(Student.user_id == actor.id))
     if st is None:
         return []
-    rows = list(
-        db.scalars(
-            select(DrivingAnalysisResult)
-            .options(
-                selectinload(DrivingAnalysisResult.events),
-                selectinload(DrivingAnalysisResult.reviews),
-            )
-            .where(DrivingAnalysisResult.student_id == st.id)
-            .order_by(DrivingAnalysisResult.id.desc())
-        ).all()
+    stmt = (
+        select(DrivingAnalysisResult)
+        .join(VideoAnalysisJob)
+        .join(DrivingVideo)
+        .options(
+            selectinload(DrivingAnalysisResult.events),
+            selectinload(DrivingAnalysisResult.reviews),
+        )
+        .where(DrivingAnalysisResult.student_id == st.id)
+        .order_by(DrivingAnalysisResult.id.desc())
     )
+    if not get_settings().is_demo_mode_enabled:
+        stmt = stmt.where(~DrivingVideo.stored_filename.startswith("SIM-DEMO-DA-"))
+    rows = list(db.scalars(stmt).all())
     # Students see results that have been reviewed by an instructor (or have reviewed events)
-    return [
-        _serialize_result(r, student_view=True)
-        for r in rows
-        if r.reviews or any(e.review_status != ReviewDecision.PENDING for e in r.events)
-    ]
+    results = []
+    for r in rows:
+        if r.reviews or any(e.review_status != ReviewDecision.PENDING for e in r.events):
+            item = _serialize_result(r, student_view=True)
+            item.student_name = st.full_name
+            results.append(item)
+    return results
 
 
 def review_detection_event(
@@ -382,6 +421,11 @@ def review_detection_event(
     ev = db.get(DrivingDetectionEvent, event_id)
     if ev is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Detection event not found.")
+    if actor.role == UserRole.INSTRUCTOR:
+        res = db.get(DrivingAnalysisResult, ev.result_id)
+        assigned = _assigned_student_ids_for_instructor(db, actor)
+        if res is None or res.student_id not in assigned:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     ev.review_status = payload.review_status
     ev.instructor_comment = payload.instructor_comment.strip() if payload.instructor_comment else None
     ev.reviewed_by_user_id = actor.id
@@ -410,6 +454,10 @@ def add_overall_review(
     res = db.get(DrivingAnalysisResult, result_id)
     if res is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis result not found.")
+    if actor.role == UserRole.INSTRUCTOR:
+        assigned = _assigned_student_ids_for_instructor(db, actor)
+        if res.student_id not in assigned:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     rev = InstructorAnalysisReview(
         result_id=res.id,
         instructor_user_id=actor.id,

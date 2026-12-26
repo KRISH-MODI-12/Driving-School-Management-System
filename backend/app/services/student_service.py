@@ -225,9 +225,15 @@ def list_students(
     actor: User | None = None,
     search: str | None = None,
     status_filter: StudentStatus | None = None,
+    course_id: int | None = None,
+    instructor_id: int | None = None,
     page: int = 1,
     page_size: int = 20,
-) -> tuple[list[Student], int]:
+) -> tuple[list[dict], int]:
+    from app.models.booking import Booking, BookingStatus
+    from app.models.finance import Invoice, InvoiceStatus
+    from app.models.rto import DrivingLicenceApplication, LearnerLicenceApplication
+
     stmt = select(Student)
     count_stmt = select(func.count(Student.id))
 
@@ -237,6 +243,19 @@ def list_students(
             return [], 0
         stmt = stmt.where(Student.id.in_(assigned_ids))
         count_stmt = count_stmt.where(Student.id.in_(assigned_ids))
+
+    if course_id is not None:
+        course_sids = select(Enrollment.student_id).where(Enrollment.course_id == course_id)
+        stmt = stmt.where(Student.id.in_(course_sids))
+        count_stmt = count_stmt.where(Student.id.in_(course_sids))
+
+    if instructor_id is not None:
+        instr_sids = select(StudentInstructorAssignment.student_id).where(
+            StudentInstructorAssignment.instructor_id == instructor_id,
+            StudentInstructorAssignment.is_active.is_(True),
+        )
+        stmt = stmt.where(Student.id.in_(instr_sids))
+        count_stmt = count_stmt.where(Student.id.in_(instr_sids))
 
     if search:
         pattern = f"%{search.strip()}%"
@@ -254,12 +273,117 @@ def list_students(
         count_stmt = count_stmt.where(Student.status == status_filter)
 
     total = db.scalar(count_stmt) or 0
-    items = list(
+    students = list(
         db.scalars(
             stmt.order_by(Student.id.desc()).offset((page - 1) * page_size).limit(page_size)
         ).all()
     )
-    return items, total
+    if not students:
+        return [], total
+
+    sids = [s.id for s in students]
+    enr_by_sid: dict[int, Enrollment] = {}
+    for e in db.scalars(
+        select(Enrollment)
+        .options(selectinload(Enrollment.course))
+        .where(Enrollment.student_id.in_(sids))
+        .order_by(Enrollment.id.asc())
+    ).all():
+        enr_by_sid[e.student_id] = e
+
+    instr_by_sid: dict[int, str] = {}
+    for a in db.scalars(
+        select(StudentInstructorAssignment)
+        .options(selectinload(StudentInstructorAssignment.instructor))
+        .where(
+            StudentInstructorAssignment.student_id.in_(sids),
+            StudentInstructorAssignment.is_active.is_(True),
+        )
+    ).all():
+        if a.instructor is not None:
+            instr_by_sid[a.student_id] = a.instructor.full_name
+
+    inv_by_sid: dict[int, list[Invoice]] = {}
+    for inv in db.scalars(select(Invoice).where(Invoice.student_id.in_(sids))).all():
+        inv_by_sid.setdefault(inv.student_id, []).append(inv)
+
+    bk_counts: dict[int, list[int]] = {}
+    for sid, b_status in db.execute(
+        select(Booking.student_id, Booking.status).where(
+            Booking.student_id.in_(sids),
+            Booking.status.in_([BookingStatus.COMPLETED, BookingStatus.NO_SHOW]),
+        )
+    ).all():
+        pair = bk_counts.setdefault(sid, [0, 0])
+        pair[1] += 1
+        if b_status == BookingStatus.COMPLETED:
+            pair[0] += 1
+
+    ll_by_sid: dict[int, str] = {}
+    for ll in db.scalars(
+        select(LearnerLicenceApplication)
+        .where(LearnerLicenceApplication.student_id.in_(sids))
+        .order_by(LearnerLicenceApplication.id.asc())
+    ).all():
+        ll_by_sid[ll.student_id] = f"LL: {ll.status.value.replace('_', ' ').title()}"
+    dl_by_sid: dict[int, str] = {}
+    for dl in db.scalars(
+        select(DrivingLicenceApplication)
+        .where(DrivingLicenceApplication.student_id.in_(sids))
+        .order_by(DrivingLicenceApplication.id.asc())
+    ).all():
+        dl_by_sid[dl.student_id] = f"DL: {dl.status.value.replace('_', ' ').title()}"
+
+    enriched: list[dict] = []
+    for st in students:
+        enr = enr_by_sid.get(st.id)
+        pct = (
+            min(100, round((enr.lessons_completed / enr.total_lessons_allocated) * 100))
+            if enr and enr.total_lessons_allocated > 0
+            else 0
+        )
+        invs = inv_by_sid.get(st.id, [])
+        if not invs:
+            pay_label = "No Invoice"
+        elif all(i.status == InvoiceStatus.PAID for i in invs):
+            pay_label = "Paid"
+        elif any(i.amount_paid > 0 for i in invs):
+            pay_label = "Partial"
+        else:
+            pay_label = "Pending"
+
+        att_pair = bk_counts.get(st.id)
+        att_label = f"{att_pair[0]}/{att_pair[1]} ({round(att_pair[0] / att_pair[1] * 100)}%)" if att_pair else "0/0"
+
+        enriched.append(
+            {
+                "id": st.id,
+                "user_id": st.user_id,
+                "student_code": st.student_code,
+                "qr_token": st.qr_token,
+                "full_name": st.full_name,
+                "email": st.email,
+                "phone": st.phone,
+                "date_of_birth": st.date_of_birth,
+                "address": st.address,
+                "emergency_contact_name": st.emergency_contact_name,
+                "emergency_contact_phone": st.emergency_contact_phone,
+                "emergency_contact_relation": st.emergency_contact_relation,
+                "status": st.status,
+                "notes": st.notes,
+                "created_at": st.created_at,
+                "updated_at": st.updated_at,
+                "enrolled_course": enr.course.name if enr and enr.course else None,
+                "assigned_instructor": instr_by_sid.get(st.id),
+                "enrolled_at": enr.enrolled_at if enr else None,
+                "payment_status": pay_label,
+                "attendance_rate": att_label,
+                "learning_progress_percent": pct,
+                "licence_status": dl_by_sid.get(st.id) or ll_by_sid.get(st.id) or "Not Started",
+                "is_demo": st.student_code.startswith("DEMO-"),
+            }
+        )
+    return enriched, total
 
 
 def get_student_profile(db: Session, student_id: int, actor: User) -> StudentProfileOut:

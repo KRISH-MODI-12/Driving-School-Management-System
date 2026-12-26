@@ -11,6 +11,7 @@ from app.models.user import AuditLog, User, UserRole
 from app.schemas.auth import AdminUserCreateRequest, AuditLogOut, UserOut, UserRoleUpdate
 from app.services.auth_service import create_user_by_admin
 from app.services.backup_service import create_database_backup, list_database_backups
+from app.services.reminder_service import list_notification_logs, run_automated_reminders
 
 router = APIRouter(
     prefix="/admin",
@@ -114,3 +115,29 @@ def trigger_backup(
     )
     db.commit()
     return {k: v for k, v in result.items() if k != "path"}
+
+
+@router.get("/reminders")
+def get_notification_logs(limit: int = 100, db: Session = Depends(get_db)) -> list[dict]:
+    """List notification & reminder delivery logs (Admin only)."""
+    return list_notification_logs(db, limit=min(max(limit, 1), 200))
+
+
+@router.post("/reminders/run")
+def trigger_reminder_sweep(
+    request: Request,
+    actor: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Run automated reminder sweep across lessons, payments, licences, and vehicles."""
+    counts = run_automated_reminders(db)
+    record_audit(
+        db,
+        action="admin.reminders_sweep",
+        resource_type="notification_log",
+        actor_user_id=actor.id,
+        request=request,
+        details=counts,
+    )
+    db.commit()
+    return counts

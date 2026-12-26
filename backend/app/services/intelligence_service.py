@@ -16,7 +16,14 @@ from app.models.intelligence import (
     VehicleTelemetrySnapshot,
 )
 from app.models.user import User
-from app.models.vehicle import Vehicle, VehicleFuelExpense, VehicleMaintenance
+from app.models.vehicle import (
+    MaintenanceStatus,
+    Vehicle,
+    VehicleDocument,
+    VehicleFuelExpense,
+    VehicleInstructorAssignment,
+    VehicleMaintenance,
+)
 from app.schemas.intelligence import (
     DTCStatusUpdate,
     DiagnosticCodeOut,
@@ -24,6 +31,7 @@ from app.schemas.intelligence import (
     IntelligenceDashboardOut,
     MaintenanceAlertOut,
     TelemetryIngestRequest,
+    VehicleDetailSummary,
 )
 from app.services.obd_adapter import OBDIIAdapter
 
@@ -328,9 +336,95 @@ def get_intelligence_dashboard(db: Session) -> IntelligenceDashboardOut:
     fault_vehs = {d.vehicle_id for d in open_dtcs if d.status == DTCStatus.CONFIRMED_FAULT}
     unhealthy = ind_vehs | fault_vehs
 
+    # Vehicle details with documents, assignments, and service dates
+    docs = list(db.scalars(select(VehicleDocument)).all())
+    docs_by_veh: dict[int, dict[str, VehicleDocument]] = {}
+    for doc in docs:
+        docs_by_veh.setdefault(doc.vehicle_id, {})[doc.doc_type] = doc
+
+    assigns = list(
+        db.scalars(
+            select(VehicleInstructorAssignment)
+            .options(selectinload(VehicleInstructorAssignment.instructor))
+            .where(VehicleInstructorAssignment.is_active.is_(True))
+        ).all()
+    )
+    instr_by_veh = {
+        a.vehicle_id: a.instructor.full_name for a in assigns if a.instructor is not None
+    }
+
+    maints = list(
+        db.scalars(select(VehicleMaintenance).order_by(VehicleMaintenance.service_date.asc())).all()
+    )
+    maint_by_veh: dict[int, list[VehicleMaintenance]] = {}
+    maint_cost_by_month: dict[str, int] = {}
+    for m in maints:
+        maint_by_veh.setdefault(m.vehicle_id, []).append(m)
+        m_key = m.service_date.strftime("%b %Y")
+        maint_cost_by_month[m_key] = maint_cost_by_month.get(m_key, 0) + int(m.cost_inr)
+
+    vehicle_details: list[VehicleDetailSummary] = []
+    for v in sorted(vehicles, key=lambda x: x.id):
+        v_docs = docs_by_veh.get(v.id, {})
+        rc_doc = v_docs.get("rc")
+        ins_doc = v_docs.get("insurance")
+        puc_doc = v_docs.get("puc")
+        v_maints = maint_by_veh.get(v.id, [])
+        completed_maints = [m for m in v_maints if m.status == MaintenanceStatus.COMPLETED]
+        last_srv = completed_maints[-1].service_date.isoformat() if completed_maints else None
+        next_dates = [m.next_service_due_date for m in v_maints if m.next_service_due_date is not None]
+        next_srv = max(next_dates).isoformat() if next_dates else None
+        health = (
+            "Confirmed Fault"
+            if v.id in fault_vehs
+            else ("With Indications" if v.id in ind_vehs else "Healthy")
+        )
+        vehicle_details.append(
+            VehicleDetailSummary(
+                id=v.id,
+                vehicle_code=v.vehicle_code,
+                registration_number=v.registration_number,
+                brand=v.brand,
+                model=v.model,
+                category=v.category.value,
+                assigned_instructor=instr_by_veh.get(v.id),
+                registration_date=rc_doc.issue_date.isoformat() if rc_doc and rc_doc.issue_date else None,
+                insurance_expiry=ins_doc.expiry_date.isoformat() if ins_doc and ins_doc.expiry_date else None,
+                puc_expiry=puc_doc.expiry_date.isoformat() if puc_doc and puc_doc.expiry_date else None,
+                last_service_date=last_srv,
+                next_service_date=next_srv,
+                status=v.status.value,
+                odometer_km=v.odometer_km,
+                health_status=health,
+                is_simulated_demo=v.vehicle_code.startswith("DEMO-"),
+            )
+        )
+
+    # Monthly vehicle usage from fuel odometer deltas
+    fuel_logs = list(
+        db.scalars(select(VehicleFuelExpense).order_by(VehicleFuelExpense.vehicle_id, VehicleFuelExpense.odometer_km)).all()
+    )
+    usage_by_month: dict[str, int] = {}
+    prev_by_veh: dict[int, int] = {}
+    for fl in fuel_logs:
+        prev_odo = prev_by_veh.get(fl.vehicle_id)
+        if prev_odo is not None and fl.odometer_km > prev_odo:
+            m_key = fl.expense_date.strftime("%b %Y")
+            usage_by_month[m_key] = usage_by_month.get(m_key, 0) + (fl.odometer_km - prev_odo)
+        prev_by_veh[fl.vehicle_id] = fl.odometer_km
+
+    monthly_usage = [{"month": k, "distance_km": v} for k, v in usage_by_month.items()]
+    maintenance_cost_trends = [{"month": k, "cost_inr": v} for k, v in maint_cost_by_month.items()]
+    healthy_count = max(0, len(vehicles) - len(unhealthy))
+    health_distribution = [
+        {"status": "Healthy", "count": healthy_count},
+        {"status": "With Indications", "count": len(ind_vehs)},
+        {"status": "Confirmed Faults", "count": len(fault_vehs)},
+    ]
+
     return IntelligenceDashboardOut(
         total_vehicles=len(vehicles),
-        healthy_vehicles=max(0, len(vehicles) - len(unhealthy)),
+        healthy_vehicles=healthy_count,
         vehicles_with_indications=len(ind_vehs),
         vehicles_with_confirmed_faults=len(fault_vehs),
         unacknowledged_alerts=len(alerts),
@@ -364,4 +458,8 @@ def get_intelligence_dashboard(db: Session) -> IntelligenceDashboardOut:
             for a in alerts
         ],
         fuel_efficiency=compute_fuel_efficiency(db),
+        vehicle_details=vehicle_details,
+        monthly_usage=monthly_usage,
+        maintenance_cost_trends=maintenance_cost_trends,
+        health_distribution=health_distribution,
     )

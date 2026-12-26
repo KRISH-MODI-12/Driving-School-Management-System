@@ -1,10 +1,17 @@
 """Admin-only Camera & AI Detection Lab diagnostic service (in-memory only, zero storage)."""
 
+from __future__ import annotations
+
 import time
 from typing import Literal
 
-import cv2
-import numpy as np
+try:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover - optional CV profile
+    cv2 = None  # type: ignore
+    np = None  # type: ignore
+
 from fastapi import HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 

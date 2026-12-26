@@ -64,6 +64,83 @@ def rto_dashboard(
     return get_rto_dashboard(db)
 
 
+@router.get("/expiries")
+def list_licence_expiries(
+    within_days: int = Query(default=30, ge=1, le=365),
+    _actor: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Track LL & DL expiry dates using actual database records (expired, expiring_soon, valid)."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from app.models.rto import DrivingLicenceApplication, LearnerLicenceApplication
+
+    today = date.today()
+    cutoff = today + timedelta(days=within_days)
+    items: list[dict] = []
+
+    for ll in db.scalars(
+        select(LearnerLicenceApplication)
+        .options(selectinload(LearnerLicenceApplication.student))
+        .where(LearnerLicenceApplication.expiry_date.is_not(None))
+        .order_by(LearnerLicenceApplication.expiry_date.asc())
+    ).all():
+        exp = ll.expiry_date
+        assert exp is not None
+        exp_status = "expired" if exp < today else ("expiring_soon" if exp <= cutoff else "valid")
+        items.append(
+            {
+                "id": ll.id,
+                "licence_type": "Learner's Licence",
+                "application_ref": ll.application_ref,
+                "licence_number": ll.ll_number,
+                "student_id": ll.student_id,
+                "student_code": ll.student.student_code if ll.student else "",
+                "student_name": ll.student.full_name if ll.student else "",
+                "issue_date": ll.issue_date.isoformat() if ll.issue_date else None,
+                "expiry_date": exp.isoformat(),
+                "expiry_status": exp_status,
+                "days_remaining": (exp - today).days,
+                "is_demo": ll.application_ref.startswith("DEMO-"),
+            }
+        )
+
+    for dl in db.scalars(
+        select(DrivingLicenceApplication)
+        .options(selectinload(DrivingLicenceApplication.student))
+        .where(DrivingLicenceApplication.expiry_date.is_not(None))
+        .order_by(DrivingLicenceApplication.expiry_date.asc())
+    ).all():
+        exp = dl.expiry_date
+        assert exp is not None
+        exp_status = "expired" if exp < today else ("expiring_soon" if exp <= cutoff else "valid")
+        items.append(
+            {
+                "id": dl.id,
+                "licence_type": "Driving Licence",
+                "application_ref": dl.application_ref,
+                "licence_number": dl.dl_number,
+                "student_id": dl.student_id,
+                "student_code": dl.student.student_code if dl.student else "",
+                "student_name": dl.student.full_name if dl.student else "",
+                "issue_date": dl.issue_date.isoformat() if dl.issue_date else None,
+                "expiry_date": exp.isoformat(),
+                "expiry_status": exp_status,
+                "days_remaining": (exp - today).days,
+                "is_demo": dl.application_ref.startswith("DEMO-"),
+            }
+        )
+
+    return {
+        "within_days": within_days,
+        "expired_count": sum(1 for x in items if x["expiry_status"] == "expired"),
+        "expiring_soon_count": sum(1 for x in items if x["expiry_status"] == "expiring_soon"),
+        "valid_count": sum(1 for x in items if x["expiry_status"] == "valid"),
+        "items": items,
+    }
+
+
 @router.get("/offices", response_model=list[RTOOfficeOut])
 def get_offices(
     active_only: bool = Query(default=False),

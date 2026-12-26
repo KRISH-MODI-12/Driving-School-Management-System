@@ -1,6 +1,7 @@
 """Application settings loaded from environment variables."""
 
 import secrets
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import List
@@ -41,6 +42,15 @@ class Settings(BaseSettings):
     # Scheduling & Localization
     SCHOOL_TIMEZONE: str = "Asia/Kolkata"
     CANCELLATION_CUTOFF_HOURS: int = 3
+    REMINDER_LOOKAHEAD_DAYS: int = 30
+    REMINDER_INTERVAL_MINUTES: int = 60
+    ENABLE_BACKGROUND_REMINDERS: bool = True
+
+    # Configurable Driving School GST & Billing Details (never invented)
+    SCHOOL_LEGAL_NAME: str = "DriveX Driving School"
+    SCHOOL_ADDRESS: str = ""
+    SCHOOL_GSTIN: str = ""
+    GST_SUPPLY_MODE: str = "intrastate"  # intrastate (CGST+SGST) | interstate (IGST)
 
     # Financial & Theory Test Defaults (explicitly configurable, not hardcoded)
     DEFAULT_GST_RATE_PERCENT: str = "0.00"
@@ -64,9 +74,19 @@ class Settings(BaseSettings):
     CV_USE_GPU: bool = False
     CV_VIDEO_RETENTION_DAYS: int = 30
 
+    # Demo data visibility (strictly disabled in non-development environments)
+    DEMO_MODE: bool | None = None
+
     SEED_ADMIN_EMAIL: str = ""
     SEED_ADMIN_PASSWORD: str = ""
     SEED_ADMIN_NAME: str = "DriveX Administrator"
+
+    @property
+    def is_demo_mode_enabled(self) -> bool:
+        """Allow demo records only in development when DEMO_MODE is not explicitly false."""
+        if self.APP_ENV != "development":
+            return False
+        return True if self.DEMO_MODE is None else bool(self.DEMO_MODE)
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / ".env"),
@@ -74,16 +94,37 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        """Normalize postgres:// or postgresql:// URLs to SQLAlchemy psycopg v3 driver."""
+        if isinstance(value, str):
+            if value.startswith("postgres://"):
+                return "postgresql+psycopg://" + value[len("postgres://") :]
+            if value.startswith("postgresql://"):
+                return "postgresql+psycopg://" + value[len("postgresql://") :]
+        return value
+
     @field_validator("SECRET_KEY", mode="before")
     @classmethod
     def ensure_secret_key(cls, value: str, info) -> str:
-        """Use provided SECRET_KEY or generate an ephemeral dev-only key."""
+        """Use provided SECRET_KEY or a machine-local dev key persisted across reloads."""
         if value and value != "CHANGE_ME_TO_A_LONG_RANDOM_SECRET_KEY":
             return value
         app_env = info.data.get("APP_ENV", "development")
         if app_env != "development":
             raise ValueError("SECRET_KEY must be set in non-development environments.")
-        return secrets.token_urlsafe(48)
+        dev_key_file = Path(tempfile.gettempdir()) / "drivex_dev_secret.key"
+        try:
+            if dev_key_file.exists():
+                existing = dev_key_file.read_text(encoding="utf-8").strip()
+                if len(existing) >= 32:
+                    return existing
+            generated = secrets.token_urlsafe(48)
+            dev_key_file.write_text(generated, encoding="utf-8")
+            return generated
+        except OSError:
+            return secrets.token_urlsafe(48)
 
     @field_validator("REDIS_REQUIRED", mode="after")
     @classmethod

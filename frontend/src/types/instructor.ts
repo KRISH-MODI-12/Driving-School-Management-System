@@ -19,6 +19,8 @@ export interface Instructor {
   joining_date: string | null;
   specialization: string | null;
   notes: string | null;
+  assigned_vehicle_id?: number | null;
+  assigned_vehicle_label?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -69,6 +71,10 @@ export interface MonthlyAttendanceSummary {
   half_days: number;
   absent_days: number;
   leave_days: number;
+  total_completed_lessons: number;
+  total_teaching_hours: number;
+  monthly_completed_lessons: number;
+  monthly_teaching_hours: number;
   records: InstructorAttendance[];
 }
 

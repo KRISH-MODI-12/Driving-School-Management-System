@@ -147,9 +147,13 @@ def create_user_by_admin(
 
 
 def authenticate_user(
-    db: Session, email: str, password: str, request: Request | None = None
+    db: Session,
+    email: str,
+    password: str,
+    portal_role: UserRole | None = None,
+    request: Request | None = None,
 ) -> TokenResponse:
-    """Validate credentials and issue access + refresh tokens."""
+    """Validate credentials and optional portal role, then issue access + refresh tokens."""
     user = db.scalar(select(User).where(User.email == email.lower()))
     if user is None or not verify_password(password, user.password_hash):
         record_audit(
@@ -178,6 +182,22 @@ def authenticate_user(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is deactivated. Contact an administrator.",
+        )
+
+    if portal_role is not None and user.role != portal_role:
+        record_audit(
+            db,
+            action="auth.login_portal_mismatch",
+            resource_type="user",
+            actor_user_id=user.id,
+            resource_id=str(user.id),
+            request=request,
+            details={"expected_portal": portal_role.value},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account does not belong to the selected portal.",
         )
 
     tokens = _issue_tokens(db, user)

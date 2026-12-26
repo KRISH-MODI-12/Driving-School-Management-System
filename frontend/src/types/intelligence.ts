@@ -48,6 +48,25 @@ export interface FuelEfficiency {
   cost_per_km_inr: string | null;
 }
 
+export interface VehicleDetailSummary {
+  id: number;
+  vehicle_code: string;
+  registration_number: string;
+  brand: string;
+  model: string;
+  category: string;
+  assigned_instructor: string | null;
+  registration_date: string | null;
+  insurance_expiry: string | null;
+  puc_expiry: string | null;
+  last_service_date: string | null;
+  next_service_date: string | null;
+  status: string;
+  odometer_km: number;
+  health_status: string;
+  is_simulated_demo: boolean;
+}
+
 export interface IntelligenceDashboard {
   total_vehicles: number;
   healthy_vehicles: number;
@@ -57,6 +76,10 @@ export interface IntelligenceDashboard {
   active_dtcs: DiagnosticCode[];
   alerts: MaintenanceAlert[];
   fuel_efficiency: FuelEfficiency[];
+  vehicle_details?: VehicleDetailSummary[];
+  monthly_usage?: { month: string; distance_km: number }[];
+  maintenance_cost_trends?: { month: string; cost_inr: number }[];
+  health_distribution?: { status: string; count: number }[];
 }
 
 export interface BusinessAssistantResponse {

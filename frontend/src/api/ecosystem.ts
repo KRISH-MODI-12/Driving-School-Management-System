@@ -43,15 +43,23 @@ export interface AnnouncementItem {
 
 export interface AIReportData {
   student_id: number;
+  student_code?: string;
   student_name: string;
+  is_simulated_demo?: boolean;
   overall_driving_score: number;
   driving_accuracy_pct: number | null;
   safety_score: number | null;
   trend_status: string;
   trend_delta: number;
   needs_additional_training: boolean;
-  repeated_mistakes: { mistake_type: string; count: number }[];
-  weekly_progress: { period: string; avg_score: number; samples: number }[];
+  repeated_mistakes: { mistake_type: string; count: number; severity?: string }[];
+  weekly_progress: {
+    period: string;
+    avg_score: number;
+    accuracy_pct?: number;
+    safety_score?: number;
+    samples: number;
+  }[];
   monthly_progress: { period: string; avg_score: number; samples: number }[];
   ai_vs_instructor: {
     ai_simulator_avg: number | null;
@@ -65,6 +73,9 @@ export interface AIReportData {
       posture: string;
     } | null;
     latest_instructor_remarks: string | null;
+    latest_assessment_date?: string | null;
+    latest_instructor_name?: string | null;
+    areas_requiring_improvement?: string[];
   };
   recommendations: string[];
   data_grounding_note: string;

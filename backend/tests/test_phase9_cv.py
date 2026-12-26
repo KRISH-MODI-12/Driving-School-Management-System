@@ -80,6 +80,30 @@ def test_video_upload_consent_processing_review_isolation_and_deletion(
             headers={"Authorization": f"Bearer {admin_tok}"},
         ).json()
 
+        from datetime import date as _dt
+        from sqlalchemy import select as _sel
+        from app.models.instructor import EmploymentStatus as _ES, Instructor as _Inst, StudentInstructorAssignment as _SIA, VehicleCategory as _VC
+        from app.models.user import User as _User
+
+        instr_user = db_session.scalar(_sel(_User).where(_User.email == "instructor.test@drivex.app"))
+        if instr_user is not None:
+            inst_row = db_session.scalar(_sel(_Inst).where(_Inst.user_id == instr_user.id))
+            if inst_row is None:
+                inst_row = _Inst(
+                    user_id=instr_user.id,
+                    instructor_code="CV-INST-001",
+                    full_name=instr_user.full_name,
+                    email=instr_user.email,
+                    phone="+919876540111",
+                    licence_number="MH12CVINST01",
+                    licence_expiry=_dt(2028, 12, 31),
+                    employment_status=_ES.ACTIVE,
+                )
+                db_session.add(inst_row)
+                db_session.flush()
+            db_session.add(_SIA(student_id=st1["id"], instructor_id=inst_row.id, vehicle_category=_VC.CAR, is_active=True))
+            db_session.commit()
+
         st2 = client.post(
             "/api/v1/students",
             json={

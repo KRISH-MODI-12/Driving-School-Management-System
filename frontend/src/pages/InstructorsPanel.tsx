@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Calendar, CheckCircle2, Search, UserPlus, Users, Wallet, XCircle } from "lucide-react";
+import { Calendar, CheckCircle2, Edit3, Search, UserPlus, Users, Wallet, XCircle } from "lucide-react";
 import { instructorsApi } from "../api/instructors";
 import { studentsApi } from "../api/students";
+import { vehiclesApi } from "../api/vehicles";
 import type {
   AvailabilitySlot,
   EmploymentStatus,
@@ -13,8 +14,19 @@ import type {
   VehicleCategory,
 } from "../types/instructor";
 import type { Student } from "../types/student";
+import type { Vehicle } from "../types/vehicle";
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+function licenceBadge(expiryStr: string): { label: string; cls: string } {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(`${expiryStr}T00:00:00`);
+  const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays < 0) return { label: "Expired", cls: "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" };
+  if (diffDays <= 30) return { label: "Expiring Soon", cls: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" };
+  return { label: "Valid", cls: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" };
+}
 
 export function InstructorsPanel() {
   const [instructors, setInstructors] = useState<Instructor[]>([]);
@@ -35,6 +47,24 @@ export function InstructorsPanel() {
   const [assigned, setAssigned] = useState<StudentAssignment[]>([]);
   const [salaries, setSalaries] = useState<SalaryRecord[]>([]);
   const [allStudents, setAllStudents] = useState<Student[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const [editing, setEditing] = useState<Instructor | null>(null);
+  const [editForm, setEditForm] = useState({
+    full_name: "",
+    email: "",
+    phone: "",
+    licence_number: "",
+    licence_expiry: "",
+    monthly_salary_inr: 28000,
+    employment_status: "active" as EmploymentStatus,
+    joining_date: "",
+    specialization: "",
+    notes: "",
+    car: true,
+    two_wheeler: false,
+    assigned_vehicle_id: "",
+  });
 
   // Forms
   const [newForm, setNewForm] = useState({
@@ -44,7 +74,10 @@ export function InstructorsPanel() {
     licence_number: "",
     licence_expiry: "",
     monthly_salary_inr: 28000,
+    joining_date: "",
     specialization: "",
+    notes: "",
+    assigned_vehicle_id: "",
     car: true,
     two_wheeler: false,
   });
@@ -76,7 +109,7 @@ export function InstructorsPanel() {
     }
   }
 
-  async function loadDetail(inst: Instructor) {
+  async function loadDetail(inst: Instructor, historyFlag = includeHistory) {
     setSelected(inst);
     setError(null);
     try {
@@ -84,7 +117,7 @@ export function InstructorsPanel() {
         instructorsApi.getAvailability(inst.id),
         instructorsApi.getAttendance(inst.id),
         instructorsApi.listLeaves(inst.id),
-        instructorsApi.listAssignedStudents(inst.id),
+        instructorsApi.listAssignedStudents(inst.id, !historyFlag),
         instructorsApi.listSalaries(inst.id),
         studentsApi.list({ status: "active", page: 1, page_size: 100 }),
       ]);
@@ -101,7 +134,64 @@ export function InstructorsPanel() {
 
   useEffect(() => {
     void loadInstructors();
+    vehiclesApi
+      .list({ status: "active", page: 1, page_size: 100 })
+      .then((res) => setVehicles(res.items))
+      .catch(() => {});
   }, [search, statusFilter]);
+
+  function openEditModal(inst: Instructor) {
+    setEditing(inst);
+    setEditForm({
+      full_name: inst.full_name,
+      email: inst.email,
+      phone: inst.phone,
+      licence_number: inst.licence_number,
+      licence_expiry: inst.licence_expiry,
+      monthly_salary_inr: inst.monthly_salary_inr,
+      employment_status: inst.employment_status,
+      joining_date: inst.joining_date || "",
+      specialization: inst.specialization || "",
+      notes: inst.notes || "",
+      car: inst.qualified_vehicles.includes("car"),
+      two_wheeler: inst.qualified_vehicles.includes("two_wheeler"),
+      assigned_vehicle_id: inst.assigned_vehicle_id ? String(inst.assigned_vehicle_id) : "",
+    });
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    const vehiclesList: VehicleCategory[] = [];
+    if (editForm.car) vehiclesList.push("car");
+    if (editForm.two_wheeler) vehiclesList.push("two_wheeler");
+    if (vehiclesList.length === 0) {
+      setError("Select at least one qualified vehicle category.");
+      return;
+    }
+    setError(null);
+    try {
+      const updated = await instructorsApi.update(editing.id, {
+        full_name: editForm.full_name,
+        email: editForm.email,
+        phone: editForm.phone,
+        licence_number: editForm.licence_number,
+        licence_expiry: editForm.licence_expiry,
+        monthly_salary_inr: Number(editForm.monthly_salary_inr),
+        employment_status: editForm.employment_status,
+        joining_date: editForm.joining_date || undefined,
+        specialization: editForm.specialization || undefined,
+        notes: editForm.notes || undefined,
+        qualified_vehicles: vehiclesList,
+        assigned_vehicle_id: editForm.assigned_vehicle_id ? Number(editForm.assigned_vehicle_id) : null,
+      });
+      setEditing(null);
+      await loadInstructors();
+      if (selected?.id === updated.id) setSelected(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update instructor.");
+    }
+  }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -123,7 +213,10 @@ export function InstructorsPanel() {
         licence_expiry: newForm.licence_expiry,
         qualified_vehicles: vehicles,
         monthly_salary_inr: Number(newForm.monthly_salary_inr),
+        joining_date: newForm.joining_date || undefined,
         specialization: newForm.specialization || undefined,
+        notes: newForm.notes || undefined,
+        assigned_vehicle_id: newForm.assigned_vehicle_id ? Number(newForm.assigned_vehicle_id) : undefined,
       });
       setShowNew(false);
       await loadInstructors();
@@ -269,6 +362,34 @@ export function InstructorsPanel() {
               onChange={(e) => setNewForm({ ...newForm, specialization: e.target.value })}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
             />
+            <input
+              type="date"
+              title="Joining Date"
+              value={newForm.joining_date}
+              onChange={(e) => setNewForm({ ...newForm, joining_date: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+            <select
+              value={newForm.assigned_vehicle_id}
+              onChange={(e) => setNewForm({ ...newForm, assigned_vehicle_id: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            >
+              <option value="">Optional Primary Vehicle...</option>
+              {vehicles
+                .filter((v) => !instructors.some((inst) => inst.assigned_vehicle_id === v.id))
+                .map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.registration_number} — {v.brand} {v.model} ({v.category})
+                  </option>
+                ))}
+            </select>
+            <input
+              type="text"
+              placeholder="Notes (optional)"
+              value={newForm.notes}
+              onChange={(e) => setNewForm({ ...newForm, notes: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm sm:col-span-3 dark:border-slate-700 dark:bg-slate-950"
+            />
             <div className="flex items-center gap-4 text-sm sm:col-span-2">
               <label className="inline-flex items-center gap-2">
                 <input
@@ -363,10 +484,22 @@ export function InstructorsPanel() {
                   <td className="px-4 py-3 text-xs uppercase">
                     {inst.qualified_vehicles.join(", ")}
                   </td>
-                  <td className="px-4 py-3 text-xs">{inst.licence_expiry}</td>
+                  <td className="px-4 py-3 text-xs">
+                    <div>{inst.licence_expiry}</div>
+                    <span className={`mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${licenceBadge(inst.licence_expiry).cls}`}>
+                      {licenceBadge(inst.licence_expiry).label}
+                    </span>
+                  </td>
                   <td className="px-4 py-3 capitalize">{inst.employment_status}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(inst)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      >
+                        <Edit3 className="h-3 w-3" /> Edit
+                      </button>
                       <button
                         type="button"
                         onClick={() => void loadDetail(inst)}
@@ -400,7 +533,8 @@ export function InstructorsPanel() {
               </h3>
               <p className="text-xs text-slate-500">
                 Salary: ₹{selected.monthly_salary_inr.toLocaleString("en-IN")}/mo · Licence:{" "}
-                {selected.licence_number}
+                {selected.licence_number} ({licenceBadge(selected.licence_expiry).label})
+                {selected.assigned_vehicle_label ? ` · Vehicle: ${selected.assigned_vehicle_label}` : ""}
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -542,6 +676,20 @@ export function InstructorsPanel() {
                   On Leave: <strong>{attendance.leave_days}</strong>
                 </div>
               </div>
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-brand-200 bg-brand-50/40 p-3 dark:border-brand-900 dark:bg-brand-950/30">
+                  Monthly Teaching Hours: <strong>{attendance.monthly_teaching_hours} hrs</strong>
+                </div>
+                <div className="rounded-lg border border-brand-200 bg-brand-50/40 p-3 dark:border-brand-900 dark:bg-brand-950/30">
+                  Monthly Completed Lessons: <strong>{attendance.monthly_completed_lessons}</strong>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
+                  Total Teaching Hours: <strong>{attendance.total_teaching_hours} hrs</strong>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
+                  Total Completed Lessons: <strong>{attendance.total_completed_lessons}</strong>
+                </div>
+              </div>
               {attendance.records.length === 0 ? (
                 <p className="text-xs text-slate-500">No attendance records this month.</p>
               ) : (
@@ -643,6 +791,18 @@ export function InstructorsPanel() {
                 >
                   Assign Student
                 </button>
+                <label className="inline-flex items-center gap-2 px-2 text-xs text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={includeHistory}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setIncludeHistory(next);
+                      if (selected) void loadDetail(selected, next);
+                    }}
+                  />
+                  Include History
+                </label>
               </form>
 
               {assigned.length === 0 ? (
@@ -650,10 +810,17 @@ export function InstructorsPanel() {
               ) : (
                 <ul className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
                   {assigned.map((a) => (
-                    <li key={a.id} className="flex justify-between py-2">
-                      <span>
+                    <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <div>
                         <strong>{a.student_name}</strong> ({a.student_code})
-                      </span>
+                        <span className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-semibold ${a.is_active ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                          {a.is_active ? "Active" : "Historical"}
+                        </span>
+                        <div className="text-[11px] text-slate-500">
+                          Assigned: {a.assigned_at.slice(0, 10)}
+                          {a.unassigned_at ? ` · Unassigned: ${a.unassigned_at.slice(0, 10)}` : ""}
+                        </div>
+                      </div>
                       <span className="uppercase">{a.vehicle_category}</span>
                     </li>
                   ))}
@@ -729,6 +896,150 @@ export function InstructorsPanel() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Edit Instructor Modal */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={(e) => void handleSaveEdit(e)}
+            className="w-full max-w-2xl space-y-4 rounded-xl bg-white p-6 shadow-xl dark:bg-slate-900"
+          >
+            <h3 className="text-base font-semibold">
+              Edit Instructor — {editing.full_name} ({editing.instructor_code})
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                type="text"
+                required
+                placeholder="Full Name"
+                value={editForm.full_name}
+                onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="email"
+                required
+                placeholder="Email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="tel"
+                required
+                placeholder="Phone"
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Licence Number"
+                value={editForm.licence_number}
+                onChange={(e) => setEditForm({ ...editForm, licence_number: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="date"
+                required
+                value={editForm.licence_expiry}
+                onChange={(e) => setEditForm({ ...editForm, licence_expiry: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="number"
+                min={0}
+                required
+                value={editForm.monthly_salary_inr}
+                onChange={(e) => setEditForm({ ...editForm, monthly_salary_inr: Number(e.target.value) })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <select
+                value={editForm.employment_status}
+                onChange={(e) => setEditForm({ ...editForm, employment_status: e.target.value as EmploymentStatus })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="active">Active</option>
+                <option value="on_leave">On Leave</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              <input
+                type="date"
+                title="Joining Date"
+                value={editForm.joining_date}
+                onChange={(e) => setEditForm({ ...editForm, joining_date: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                placeholder="Specialization"
+                value={editForm.specialization}
+                onChange={(e) => setEditForm({ ...editForm, specialization: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <select
+                value={editForm.assigned_vehicle_id}
+                onChange={(e) => setEditForm({ ...editForm, assigned_vehicle_id: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">No Primary Vehicle</option>
+                {vehicles
+                  .filter(
+                    (v) =>
+                      v.id === editing.assigned_vehicle_id ||
+                      !instructors.some((inst) => inst.assigned_vehicle_id === v.id)
+                  )
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration_number} — {v.brand} {v.model} ({v.category})
+                    </option>
+                  ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Notes"
+                value={editForm.notes}
+                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm sm:col-span-2 dark:border-slate-700 dark:bg-slate-950"
+              />
+              <div className="flex items-center gap-4 text-sm sm:col-span-2">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={editForm.car}
+                    onChange={(e) => setEditForm({ ...editForm, car: e.target.checked })}
+                  />
+                  Car Qualified
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={editForm.two_wheeler}
+                    onChange={(e) => setEditForm({ ...editForm, two_wheeler: e.target.checked })}
+                  />
+                  Two-Wheeler Qualified
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

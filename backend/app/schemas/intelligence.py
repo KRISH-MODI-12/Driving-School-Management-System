@@ -76,6 +76,25 @@ class FuelEfficiencyOut(BaseModel):
     cost_per_km_inr: Decimal | None
 
 
+class VehicleDetailSummary(BaseModel):
+    id: int
+    vehicle_code: str
+    registration_number: str
+    brand: str
+    model: str
+    category: str
+    assigned_instructor: str | None = None
+    registration_date: str | None = None
+    insurance_expiry: str | None = None
+    puc_expiry: str | None = None
+    last_service_date: str | None = None
+    next_service_date: str | None = None
+    status: str
+    odometer_km: int
+    health_status: str
+    is_simulated_demo: bool = False
+
+
 class IntelligenceDashboardOut(BaseModel):
     total_vehicles: int
     healthy_vehicles: int
@@ -85,6 +104,10 @@ class IntelligenceDashboardOut(BaseModel):
     active_dtcs: list[DiagnosticCodeOut]
     alerts: list[MaintenanceAlertOut]
     fuel_efficiency: list[FuelEfficiencyOut]
+    vehicle_details: list[VehicleDetailSummary] = []
+    monthly_usage: list[dict] = []
+    maintenance_cost_trends: list[dict] = []
+    health_distribution: list[dict] = []
 
 
 class BusinessAssistantQuery(BaseModel):
