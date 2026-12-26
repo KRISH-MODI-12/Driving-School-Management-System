@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DriveX additions: Node / Frontend / Databases / Uploads / Backups
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.pt
+.venv/
+backend/.venv/
+backend/backups/
+backend/storage/
+.env.*
+!.env.example
+playwright-report/
+test-results/
+
